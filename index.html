@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#17211d" />
+    <meta name="description" content="Moushroom — a quiet place where books grow." />
+    <link rel="manifest" href="./manifest.webmanifest?v=4" />
+    <link rel="icon" href="./icons/icon-192.png?v=4" type="image/png" sizes="192x192" />
+    <link rel="shortcut icon" href="./icons/icon-192.png?v=4" type="image/png" />
+    <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png?v=4" sizes="180x180" />
+    <title>Moushroom · 书菌</title>
+  </head>
+  <body>
+    <a class="skip-link" href="#welcome-main">Skip to content</a>
+    <div id="app">
+      <section id="welcome-view" class="view welcome-view active" aria-labelledby="welcome-title">
+        <main id="welcome-main" class="welcome-main" tabindex="-1">
+          <img class="welcome-mark" src="./icons/icon.svg" alt="" width="176" height="176" />
+          <p class="eyebrow">书菌 · Shūjūn</p>
+          <h1 id="welcome-title">Moushroom</h1>
+          <p class="welcome-tagline">A quiet place where books grow.</p>
+          <p class="welcome-note">Your private room for reading and collecting books.</p>
+          <button id="welcome-enter" class="primary-button">Enter library</button>
+        </main>
+      </section>
+
+      <section id="library-view" class="view" aria-labelledby="library-title">
+        <header class="app-header">
+          <button class="brand" id="brand-home" aria-label="Open Moushroom welcome screen">
+            <img src="./icons/icon.svg" alt="" width="48" height="48" />
+            <span><strong id="library-title">Moushroom</strong><small>书菌 · Shūjūn</small></span>
+          </button>
+          <nav aria-label="Application">
+            <button id="library-settings" class="quiet-button">Appearance</button>
+            <button id="drive-button" class="quiet-button" aria-describedby="drive-status">Connect Drive</button>
+          </nav>
+        </header>
+
+        <main id="library-main-content" class="library-main" tabindex="-1">
+          <div class="library-intro">
+            <div>
+              <p class="eyebrow">Your private reading room</p>
+              <h1>Library</h1>
+            </div>
+            <label class="primary-button import-button">
+              <input id="file-input" type="file" accept=".txt,.epub,.pdf,text/plain,application/epub+zip,application/pdf" multiple />
+              Import books
+            </label>
+          </div>
+          <p id="drive-status" class="status-line">Local-only mode</p>
+          <div id="book-grid" class="book-grid" aria-live="polite"></div>
+        </main>
+      </section>
+
+      <section id="reader-view" class="view reader-view" aria-label="Reader">
+        <div id="reader-chrome" class="reader-chrome">
+          <header class="reader-toolbar">
+            <button id="reader-back" class="icon-button" aria-label="Return to library">←</button>
+            <div class="reader-heading">
+              <strong id="reader-title">Book</strong>
+              <span id="reader-progress">0%</span>
+            </div>
+            <button id="reader-contents" class="quiet-button" hidden>Contents</button>
+            <button id="reader-settings" class="quiet-button">Appearance</button>
+            <div class="reader-nav" aria-label="Page navigation">
+              <button id="reader-prev" class="icon-button" aria-label="Previous page">‹</button>
+              <button id="reader-next" class="icon-button" aria-label="Next page">›</button>
+            </div>
+          </header>
+
+          <div id="pdf-controls" class="pdf-controls" hidden>
+            <label>Page <input id="pdf-page" type="number" min="1" value="1" inputmode="numeric" /> <span id="pdf-page-count">/ 1</span></label>
+            <button id="pdf-zoom-out" class="icon-button" aria-label="Zoom out">−</button>
+            <span id="pdf-zoom-label">100%</span>
+            <button id="pdf-zoom-in" class="icon-button" aria-label="Zoom in">+</button>
+            <label class="range-label">Dim <input id="pdf-brightness" type="range" min="45" max="110" value="100" /></label>
+            <label class="check-label"><input id="pdf-night" type="checkbox" /> Night filter</label>
+            <small id="pdf-night-warning" hidden>Night filtering can alter photographs and illustrations.</small>
+          </div>
+        </div>
+
+        <main id="reader-stage" class="reader-stage">
+          <div id="text-reader" class="text-reader" hidden tabindex="0">
+            <article id="text-content" class="reader-column"></article>
+          </div>
+          <div id="epub-reader" class="epub-reader" hidden></div>
+          <div id="pdf-reader" class="pdf-reader" hidden>
+            <div id="pdf-page-wrap" class="pdf-page-wrap"><canvas id="pdf-canvas"></canvas></div>
+          </div>
+        </main>
+        <footer class="reader-footer" aria-label="Reading location">
+          <button id="reader-location" class="reader-location" type="button" hidden><span id="reader-location-text"></span></button>
+          <span id="reader-footer-progress" class="reader-footer-progress">0%</span>
+        </footer>
+      </section>
+
+      <dialog id="settings-dialog" class="settings-dialog" aria-labelledby="settings-title">
+        <header class="app-header compact-header">
+          <button id="settings-back" class="icon-button" aria-label="Close appearance">×</button>
+          <div><p class="eyebrow">Moushroom</p><h1 id="settings-title">Appearance</h1></div>
+        </header>
+        <main class="settings-main">
+          <p id="pdf-appearance-note" class="fixed-layout-note" hidden><strong>PDF is fixed-layout.</strong> Font, color, spacing, and column controls apply to TXT and EPUB only. Use the PDF toolbar for zoom, dimming, and night filtering.</p>
+          <form id="settings-form">
+            <fieldset>
+              <legend>Theme</legend>
+              <div class="theme-picker">
+                <button type="button" data-theme-choice="light">Light</button>
+                <button type="button" data-theme-choice="dark">Dark</button>
+                <button type="button" data-theme-choice="sepia">Sepia</button>
+              </div>
+            </fieldset>
+
+            <div class="settings-grid">
+              <label>TXT layout
+                <select id="setting-txt-mode">
+                  <option value="pages">Pages</option>
+                  <option value="scroll">Continuous scroll</option>
+                </select>
+              </label>
+              <label>Font family
+                <select id="setting-font-family">
+                  <option value="Georgia, 'Times New Roman', serif">Georgia</option>
+                  <option value="Charter, 'Bitstream Charter', Georgia, serif">Charter</option>
+                  <option value="system-ui, -apple-system, sans-serif">System sans</option>
+                  <option value="ui-monospace, SFMono-Regular, Menlo, monospace">Monospace</option>
+                </select>
+              </label>
+              <label>Font size <output id="font-size-output"></output>
+                <input id="setting-font-size" type="range" min="14" max="34" step="1" />
+              </label>
+              <label>Text color <input id="setting-text-color" type="color" /></label>
+              <label>Background color <input id="setting-background-color" type="color" /></label>
+              <label>Line height <output id="line-height-output"></output>
+                <input id="setting-line-height" type="range" min="1.2" max="2.2" step="0.05" />
+              </label>
+              <label>Paragraph spacing <output id="paragraph-spacing-output"></output>
+                <input id="setting-paragraph-spacing" type="range" min="0" max="2.5" step="0.1" />
+              </label>
+              <label>Reading-column width <output id="column-width-output"></output>
+                <input id="setting-column-width" type="range" min="480" max="1100" step="20" />
+              </label>
+              <label>Side margins <output id="margin-output"></output>
+                <input id="setting-margins" type="range" min="12" max="80" step="2" />
+              </label>
+            </div>
+
+            <div class="form-actions"><button id="restore-defaults" type="button" class="quiet-button">Restore defaults</button></div>
+          </form>
+
+          <section class="presets" aria-labelledby="presets-title">
+            <div class="preset-heading"><div><p class="eyebrow">Reusable styles</p><h2 id="presets-title">Presets</h2></div>
+              <div class="preset-save"><label for="preset-name" class="sr-only">Preset name</label><input id="preset-name" maxlength="40" placeholder="Preset name" /><button id="save-preset" class="primary-button">Save current</button></div>
+            </div>
+            <div id="preset-list" class="preset-list"></div>
+          </section>
+        </main>
+      </dialog>
+    </div>
+    <dialog id="contents-dialog" class="contents-dialog" aria-labelledby="contents-title">
+      <header>
+        <div><p class="eyebrow">Moushroom</p><h2 id="contents-title">Contents</h2></div>
+        <button id="contents-close" class="icon-button" aria-label="Close contents">×</button>
+      </header>
+      <nav id="contents-list" aria-label="Book contents"></nav>
+    </dialog>
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

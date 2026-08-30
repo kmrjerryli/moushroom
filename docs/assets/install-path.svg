@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 360" role="img" aria-labelledby="title desc">
+  <title id="title">Moushroom installation path</title>
+  <desc id="desc">Four steps: open the deployed address, use the browser install command, add the app, and open it from the device.</desc>
+  <rect width="1200" height="360" rx="36" fill="#f0e4cd"/>
+  <path d="M165 180h250m100 0h250m100 0h170" stroke="#86916f" stroke-width="8" stroke-linecap="round"/>
+  <g font-family="system-ui, sans-serif" text-anchor="middle">
+    <g transform="translate(140 180)"><circle r="70" fill="#26473a"/><text y="16" font-size="48" font-weight="700" fill="#f6ecd9">1</text><text y="120" font-size="28" fill="#26473a">Open URL</text></g>
+    <g transform="translate(440 180)"><circle r="70" fill="#26473a"/><text y="16" font-size="48" font-weight="700" fill="#f6ecd9">2</text><text y="120" font-size="28" fill="#26473a">Install</text></g>
+    <g transform="translate(740 180)"><circle r="70" fill="#26473a"/><text y="16" font-size="48" font-weight="700" fill="#f6ecd9">3</text><text y="120" font-size="28" fill="#26473a">Add</text></g>
+    <g transform="translate(1040 180)"><circle r="70" fill="#26473a"/><text y="16" font-size="48" font-weight="700" fill="#f6ecd9">4</text><text y="120" font-size="28" fill="#26473a">Read</text></g>
+  </g>
+</svg>

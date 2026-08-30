@@ -1,0 +1,82 @@
+name: Bug report
+description: Report a reproducible Moushroom problem without sharing private books or credentials.
+title: "[Bug] "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you. Please reproduce with a file from `samples/` when possible. Do not attach copyrighted books, OAuth IDs/tokens, or screenshots containing private library information.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - TXT reader
+        - EPUB reader
+        - PDF reader
+        - Library or appearance
+        - Installation or offline use
+        - Google Drive synchronization
+        - Documentation
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device and operating system
+      placeholder: "Example: Vivo X100, Android 16"
+    validations:
+      required: true
+  - type: input
+    id: browser
+    attributes:
+      label: Browser and version
+      placeholder: "Example: Chrome 140"
+    validations:
+      required: true
+  - type: input
+    id: deployment
+    attributes:
+      label: Deployment and version
+      description: GitHub Pages or Netlify, plus version/tag/commit or approximate last update date. Do not paste credentials.
+      placeholder: "Example: GitHub Pages, 0.1.0, synced 2026-08-30"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Import samples/moushroom-sample.txt
+        2. Open Contents
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected result
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual result
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: Safe additional context
+      description: Screenshots are optional. Redact book titles, account details, URLs containing private information, and credentials.
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy check
+      options:
+        - label: I have not attached a copyrighted ebook, OAuth client ID/token, `.env`, or private account/library information.
+          required: true
+        - label: I tried to reproduce this with a repository sample file where possible.
+          required: true
