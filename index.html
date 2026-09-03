@@ -62,6 +62,7 @@
               <span id="reader-progress">0%</span>
             </div>
             <button id="reader-contents" class="quiet-button" hidden>Contents</button>
+            <button id="reader-annotations" class="quiet-button" hidden>Annotations</button>
             <button id="reader-settings" class="quiet-button">Appearance</button>
             <div class="reader-nav" aria-label="Page navigation">
               <button id="reader-prev" class="icon-button" aria-label="Previous page">‹</button>
@@ -158,6 +159,15 @@
         </main>
       </dialog>
     </div>
+    <dialog id="annotations-dialog" class="settings-dialog annotation-dialog" aria-labelledby="annotations-title">
+      <header class="app-header compact-header">
+        <button id="annotations-close" class="icon-button" aria-label="Close annotations">×</button>
+        <div><p class="eyebrow">Current book</p><h1 id="annotations-title">Annotations <span id="annotations-count"></span></h1></div>
+      </header>
+      <main class="annotation-main">
+        <div id="annotations-list" class="annotations-list"></div>
+      </main>
+    </dialog>
     <dialog id="contents-dialog" class="contents-dialog" aria-labelledby="contents-title">
       <header>
         <div><p class="eyebrow">Moushroom</p><h2 id="contents-title">Contents</h2></div>
@@ -165,6 +175,13 @@
       </header>
       <nav id="contents-list" aria-label="Book contents"></nav>
     </dialog>
+    <div id="selection-actions" class="selection-actions" role="toolbar" aria-label="Annotation actions" hidden>
+      <span id="selection-instruction" class="selection-instruction" hidden></span>
+      <button id="selection-highlight" type="button">Highlight</button>
+      <button id="selection-underline" type="button">Underline</button>
+      <button id="selection-reanchor-apply" type="button" hidden>Set as new passage</button>
+      <button id="selection-cancel" type="button" aria-label="Cancel">×</button>
+    </div>
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
     <script type="module" src="/src/main.js"></script>
   </body>

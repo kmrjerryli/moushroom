@@ -1,5 +1,5 @@
 const DB_NAME = "Moushroom";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 let connection;
 
@@ -13,6 +13,7 @@ function openDatabase() {
       if (!db.objectStoreNames.contains("books")) db.createObjectStore("books", { keyPath: "id" });
       if (!db.objectStoreNames.contains("preferences")) db.createObjectStore("preferences", { keyPath: "key" });
       if (!db.objectStoreNames.contains("presets")) db.createObjectStore("presets", { keyPath: "id" });
+      if (!db.objectStoreNames.contains("annotations")) db.createObjectStore("annotations", { keyPath: "id" });
     };
     request.onsuccess = () => resolve(request.result);
   });
@@ -41,3 +42,9 @@ export async function getPreference(key) {
 export const setPreference = (key, value) => request("preferences", "readwrite", (store) => store.put({ key, value }));
 export const listPresets = () => request("presets", "readonly", (store) => store.getAll());
 export const savePreset = (preset) => request("presets", "readwrite", (store) => store.put(preset));
+export async function listAnnotations(bookId) {
+  const annotations = await request("annotations", "readonly", (store) => store.getAll());
+  return bookId ? annotations.filter((annotation) => annotation.bookId === bookId) : annotations;
+}
+export const saveAnnotation = (annotation) => request("annotations", "readwrite", (store) => store.put(annotation));
+export const deleteAnnotation = (id) => request("annotations", "readwrite", (store) => store.delete(id));

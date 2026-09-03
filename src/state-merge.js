@@ -21,3 +21,10 @@ export function mergeStates(local = {}, remote = {}) {
     deletedBooks: mergeEntries(local.deletedBooks, remote.deletedBooks),
   };
 }
+
+export function mergeAnnotationStates(local = {}, remote = {}) {
+  return {
+    version: 1,
+    annotations: mergeEntries(local.annotations, remote.annotations),
+  };
+}

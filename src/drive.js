@@ -1,5 +1,5 @@
-import { deleteBook, getBook, getPreference, listBooks, listPresets, saveBook, savePreset, setPreference } from "./db.js";
-import { mergeStates } from "./state-merge.js";
+import { deleteBook, getBook, getPreference, listAnnotations, listBooks, listPresets, saveAnnotation, saveBook, savePreset, setPreference } from "./db.js";
+import { mergeAnnotationStates, mergeStates } from "./state-merge.js";
 
 const CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID?.trim();
 const SCOPES = [
@@ -7,16 +7,17 @@ const SCOPES = [
   "https://www.googleapis.com/auth/drive.appdata",
 ].join(" ");
 const STATE_FILE = "moushroom-state.json";
+const ANNOTATIONS_FILE = "moushroom-annotations.json";
 const BOOKS_FOLDER = "Moushroom Books";
 const DELETIONS_KEY = "drive-book-deletions";
 const API = "https://www.googleapis.com/drive/v3";
 const UPLOAD_API = "https://www.googleapis.com/upload/drive/v3";
 
-export function createDriveSync({ onStatus, onLibraryChange, onSettingsChange }) {
+export function createDriveSync({ onStatus, onLibraryChange, onSettingsChange, onAnnotationsChange }) {
   let tokenClient;
   let accessToken;
   let expiresAt = 0;
-  let stateFileId;
+  const privateFileIds = new Map();
   let folderId;
   let syncing = false;
   let syncAgain = false;
@@ -164,26 +165,28 @@ export function createDriveSync({ onStatus, onLibraryChange, onSettingsChange })
     return folderId;
   }
 
-  async function readRemoteState() {
-    const q = `name='${STATE_FILE}' and 'appDataFolder' in parents and trashed=false`;
+  async function readPrivateState(name) {
+    const q = `name='${name}' and 'appDataFolder' in parents and trashed=false`;
     const response = await driveFetch(queryUrl("/files", { q, spaces: "appDataFolder", fields: "files(id)" }));
-    stateFileId = (await response.json()).files?.[0]?.id;
-    if (!stateFileId) return {};
-    const contents = await driveFetch(`${API}/files/${stateFileId}?alt=media`);
+    const fileId = (await response.json()).files?.[0]?.id;
+    if (!fileId) return {};
+    privateFileIds.set(name, fileId);
+    const contents = await driveFetch(`${API}/files/${fileId}?alt=media`);
     try {
       return await contents.json();
     } catch {
-      throw new Error(`${STATE_FILE} is not valid JSON.`);
+      throw new Error(`${name} is not valid JSON.`);
     }
   }
 
-  async function writeRemoteState(state) {
+  async function writePrivateState(name, state) {
     const blob = new Blob([JSON.stringify(state)], { type: "application/json" });
-    if (!stateFileId) {
-      stateFileId = (await createMultipart({ name: STATE_FILE, parents: ["appDataFolder"] }, blob, "id")).id;
+    const fileId = privateFileIds.get(name);
+    if (!fileId) {
+      privateFileIds.set(name, (await createMultipart({ name, parents: ["appDataFolder"] }, blob, "id")).id);
       return;
     }
-    await driveFetch(`${UPLOAD_API}/files/${stateFileId}?uploadType=media`, {
+    await driveFetch(`${UPLOAD_API}/files/${fileId}?uploadType=media`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: blob,
@@ -220,12 +223,49 @@ export function createDriveSync({ onStatus, onLibraryChange, onSettingsChange })
     await Promise.all(Object.values(state.presets || {}).map(savePreset));
     await setPreference(DELETIONS_KEY, state.deletedBooks || {});
     const books = await listBooks();
-    await Promise.all(books.map((book) => {
-      if (book.driveFileId && state.deletedBooks?.[book.driveFileId]) return deleteBook(book.id);
+    await Promise.all(books.map(async (book) => {
+      if (book.driveFileId && state.deletedBooks?.[book.driveFileId]) {
+        await tombstoneBookAnnotations(book);
+        return deleteBook(book.id);
+      }
       const position = state.positions?.[book.driveFileId];
       if (!position || String(position.updatedAt) <= String(book.positionUpdatedAt || "")) return undefined;
       return saveBook({ ...book, position: position.position, progress: position.progress, positionUpdatedAt: position.updatedAt });
     }));
+  }
+
+  async function localAnnotationState() {
+    const [books, annotations] = await Promise.all([listBooks(), listAnnotations()]);
+    const booksById = new Map(books.map((book) => [book.id, book]));
+    const entries = {};
+    for (const annotation of annotations) {
+      const bookDriveFileId = annotation.bookDriveFileId || booksById.get(annotation.bookId)?.driveFileId;
+      if (!bookDriveFileId) continue;
+      const synced = { ...annotation, bookDriveFileId };
+      delete synced.bookId;
+      entries[synced.id] = synced;
+    }
+    return { version: 1, annotations: entries };
+  }
+
+  async function applyMergedAnnotations(state) {
+    const books = await listBooks();
+    const booksByDriveId = new Map(books.filter((book) => book.driveFileId).map((book) => [book.driveFileId, book]));
+    await Promise.all(Object.values(state.annotations || {}).map((annotation) => {
+      const book = booksByDriveId.get(annotation.bookDriveFileId);
+      return book ? saveAnnotation({ ...annotation, bookId: book.id }) : undefined;
+    }));
+    await onAnnotationsChange?.();
+  }
+
+  async function tombstoneBookAnnotations(book, updatedAt = new Date().toISOString()) {
+    const annotations = await listAnnotations(book.id);
+    await Promise.all(annotations.map((annotation) => saveAnnotation({
+      ...annotation,
+      bookDriveFileId: book.driveFileId,
+      deleted: true,
+      updatedAt,
+    })));
   }
 
   function formatFromName(name) {
@@ -277,9 +317,12 @@ export function createDriveSync({ onStatus, onLibraryChange, onSettingsChange })
     try {
       await ensureFolder();
       await refreshDriveLibrary();
-      const merged = mergeStates(await localState(), await readRemoteState());
+      const merged = mergeStates(await localState(), await readPrivateState(STATE_FILE));
       await applyMergedState(merged);
-      await writeRemoteState(merged);
+      await writePrivateState(STATE_FILE, merged);
+      const mergedAnnotations = mergeAnnotationStates(await localAnnotationState(), await readPrivateState(ANNOTATIONS_FILE));
+      await applyMergedAnnotations(mergedAnnotations);
+      await writePrivateState(ANNOTATIONS_FILE, mergedAnnotations);
       status(`Google Drive synchronized · ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`);
       await onLibraryChange();
     } catch (error) {
@@ -334,10 +377,12 @@ export function createDriveSync({ onStatus, onLibraryChange, onSettingsChange })
       body: JSON.stringify({ trashed: true }),
     });
     const deletedBooks = (await getPreference(DELETIONS_KEY)) || {};
+    const deletedAt = new Date().toISOString();
     await setPreference(DELETIONS_KEY, {
       ...deletedBooks,
-      [book.driveFileId]: { updatedAt: new Date().toISOString() },
+      [book.driveFileId]: { updatedAt: deletedAt },
     });
+    await tombstoneBookAnnotations(book, deletedAt);
     await deleteBook(book.id);
     await onLibraryChange();
     await sync();

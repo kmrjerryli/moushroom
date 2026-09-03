@@ -1,9 +1,10 @@
 import "./styles.css";
-import ePub from "epubjs";
+import ePub, { EpubCFI } from "epubjs";
 import * as pdfjsLib from "pdfjs-dist";
 import pdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { createDriveSync } from "./drive.js";
-import { deleteBook, getBook, getPreference, listBooks, listPresets, saveBook, savePreset, setPreference } from "./db.js";
+import { deleteAnnotation, deleteBook, getBook, getPreference, listAnnotations, listBooks, listPresets, saveAnnotation, saveBook, savePreset, setPreference } from "./db.js";
+import { findAnnotationMatches, normalizeAnnotationText } from "./annotation-matches.js";
 import { decodeTxt } from "./txt-decode.js";
 import { findTxtHeadingContext, parseTxtSections } from "./txt-headings.js";
 
@@ -46,6 +47,7 @@ const driveStatus = document.querySelector("#drive-status");
 const readerTitle = document.querySelector("#reader-title");
 const readerProgress = document.querySelector("#reader-progress");
 const readerContents = document.querySelector("#reader-contents");
+const readerAnnotations = document.querySelector("#reader-annotations");
 const readerChrome = document.querySelector("#reader-chrome");
 const readerStage = document.querySelector("#reader-stage");
 const readerLocation = document.querySelector("#reader-location");
@@ -60,6 +62,14 @@ const pdfCanvas = document.querySelector("#pdf-canvas");
 const pdfPageWrap = document.querySelector("#pdf-page-wrap");
 const contentsDialog = document.querySelector("#contents-dialog");
 const contentsList = document.querySelector("#contents-list");
+const annotationsDialog = document.querySelector("#annotations-dialog");
+const annotationsList = document.querySelector("#annotations-list");
+const annotationsCount = document.querySelector("#annotations-count");
+const selectionActions = document.querySelector("#selection-actions");
+const selectionInstruction = document.querySelector("#selection-instruction");
+const selectionHighlight = document.querySelector("#selection-highlight");
+const selectionUnderline = document.querySelector("#selection-underline");
+const selectionReanchorApply = document.querySelector("#selection-reanchor-apply");
 const toastElement = document.querySelector("#toast");
 const skipLink = document.querySelector(".skip-link");
 
@@ -91,6 +101,16 @@ let readerChromeTimer;
 let ignoreReaderTap = false;
 let lastChromePointerMove = 0;
 let driveState = { connected: false, configured: false };
+let currentAnnotations = [];
+let unavailableAnnotationIds = new Set();
+let expandedAnnotationId;
+let editingNoteId;
+let noteDraft = "";
+let noteOriginal = "";
+let selectionDraft;
+let annotationMode;
+let suggestionState = new Map();
+let renderedEpubAnnotations = new Map();
 
 function now() {
   return new Date().toISOString();
@@ -129,6 +149,7 @@ function applySettings({ refreshForm = false } = {}) {
   document.querySelector('meta[name="theme-color"]').content = THEME_COLORS[settings.theme]?.chrome || settings.backgroundColor;
   applyPdfFilters();
   applyEpubTheme();
+  renderEpubAnnotations();
   if (epubRendition) requestAnimationFrame(() => epubRendition?.resize());
   if (textOffset !== null) scheduleTextLayout(textOffset);
   if (refreshForm) populateSettingsForm();
@@ -183,6 +204,77 @@ function button(label, className, action) {
   if (className) element.className = className;
   element.addEventListener("click", action);
   return element;
+}
+
+function activeAnnotations() {
+  return currentAnnotations.filter((annotation) => !annotation.deleted);
+}
+
+function annotationById(id) {
+  return currentAnnotations.find((annotation) => annotation.id === id);
+}
+
+function compareAnnotations(left, right) {
+  if (left.format === "txt" && right.format === "txt") return left.location.start - right.location.start;
+  if (left.format === "epub" && right.format === "epub") {
+    try {
+      return new EpubCFI().compare(left.location.cfi, right.location.cfi);
+    } catch {
+      // Fall through to the saved progress when either CFI is no longer readable.
+    }
+  }
+  return (left.progress || 0) - (right.progress || 0) || String(left.createdAt).localeCompare(String(right.createdAt));
+}
+
+async function loadCurrentAnnotations() {
+  currentAnnotations = currentBook ? await listAnnotations(currentBook.id) : [];
+  currentAnnotations.sort(compareAnnotations);
+}
+
+async function storeCurrentAnnotation(annotation) {
+  await saveAnnotation(annotation);
+  const index = currentAnnotations.findIndex((candidate) => candidate.id === annotation.id);
+  if (index >= 0) currentAnnotations[index] = annotation;
+  else currentAnnotations.push(annotation);
+  currentAnnotations.sort(compareAnnotations);
+  drive.syncSoon();
+}
+
+function annotationRangesOverlap(left, right) {
+  if (left.format !== right.format) return false;
+  if (left.format === "txt") {
+    return left.location.start < right.location.end && right.location.start < left.location.end;
+  }
+  try {
+    const comparison = new EpubCFI();
+    const leftStart = new EpubCFI(left.location.cfi);
+    const leftEnd = new EpubCFI(left.location.cfi);
+    const rightStart = new EpubCFI(right.location.cfi);
+    const rightEnd = new EpubCFI(right.location.cfi);
+    leftStart.collapse(true);
+    leftEnd.collapse(false);
+    rightStart.collapse(true);
+    rightEnd.collapse(false);
+    return comparison.compare(leftStart, rightEnd) < 0 && comparison.compare(rightStart, leftEnd) < 0;
+  } catch {
+    return false;
+  }
+}
+
+function overlapsExistingAnnotation(candidate, excludedId) {
+  return activeAnnotations().some((annotation) => annotation.id !== excludedId && annotationRangesOverlap(candidate, annotation));
+}
+
+function selectionContext(source, start, end, length = 180) {
+  return {
+    quote: source.slice(start, end),
+    prefix: source.slice(Math.max(0, start - length), start),
+    suffix: source.slice(end, end + length),
+  };
+}
+
+function annotationLocationLabel(annotation) {
+  return annotation.locationLabel || `Around ${formatProgress(annotation.progress)}`;
 }
 
 async function renderLibrary() {
@@ -285,7 +377,10 @@ async function removeLocalBook(id) {
     : `Remove “${book.title}” and its saved local position?`;
   if (!confirm(message)) return;
   if (book.driveFileId) await saveBook({ ...book, file: null });
-  else await deleteBook(book.id);
+  else {
+    await Promise.all((await listAnnotations(book.id)).map((annotation) => deleteAnnotation(annotation.id)));
+    await deleteBook(book.id);
+  }
   await renderLibrary();
 }
 
@@ -319,7 +414,7 @@ function updateReaderProgress(progress, detail) {
 
 function hideReaderChrome() {
   clearTimeout(readerChromeTimer);
-  if (!readerView.classList.contains("active") || settingsDialog.open || contentsDialog.open || readerChrome.contains(document.activeElement)) return;
+  if (!readerView.classList.contains("active") || settingsDialog.open || contentsDialog.open || annotationsDialog.open || selectionDraft || annotationMode || readerChrome.contains(document.activeElement)) return;
   readerChrome.classList.add("reader-chrome-hidden");
   readerChrome.setAttribute("aria-hidden", "true");
 }
@@ -328,12 +423,13 @@ function showReaderChrome({ autoHide = true } = {}) {
   clearTimeout(readerChromeTimer);
   readerChrome.classList.remove("reader-chrome-hidden");
   readerChrome.removeAttribute("aria-hidden");
-  if (autoHide && currentBook && readerView.classList.contains("active") && !settingsDialog.open && !contentsDialog.open) {
+  if (autoHide && currentBook && readerView.classList.contains("active") && !settingsDialog.open && !contentsDialog.open && !annotationsDialog.open && !selectionDraft && !annotationMode) {
     readerChromeTimer = setTimeout(hideReaderChrome, READER_CHROME_HIDE_MS);
   }
 }
 
 function toggleReaderChrome() {
+  if (selectionDraft || annotationMode) return;
   if (ignoreReaderTap) {
     ignoreReaderTap = false;
     return;
@@ -407,6 +503,15 @@ async function cleanupReader() {
   textContent.style.removeProperty("--txt-page-column");
   contentsList.replaceChildren();
   if (contentsDialog.open) contentsDialog.close();
+  if (annotationsDialog.open) annotationsDialog.close();
+  readerAnnotations.hidden = true;
+  currentAnnotations = [];
+  unavailableAnnotationIds = new Set();
+  expandedAnnotationId = undefined;
+  editingNoteId = undefined;
+  suggestionState = new Map();
+  renderedEpubAnnotations = new Map();
+  cancelAnnotationMode({ reopen: false });
 }
 
 function showReaderSurface(format) {
@@ -429,9 +534,11 @@ async function openBook(id) {
     }
     currentBook = { ...book, lastOpened: now() };
     await saveBook(currentBook);
+    await loadCurrentAnnotations();
     readerTitle.textContent = currentBook.title;
     updateReaderProgress(currentBook.progress);
     showReaderSurface(currentBook.format);
+    readerAnnotations.hidden = !["txt", "epub"].includes(currentBook.format);
     showView(readerView);
     if (currentBook.format === "txt") await openText();
     else if (currentBook.format === "epub") await openEpub();
@@ -445,6 +552,9 @@ async function openBook(id) {
 
 async function openText() {
   ({ text: textSource, sections: textSections } = parseTxtSections(decodeTxt(await currentBook.file.arrayBuffer())));
+  unavailableAnnotationIds = new Set(activeAnnotations()
+    .filter((annotation) => annotation.format === "txt" && normalizeAnnotationText(textSource.slice(annotation.location.start, annotation.location.end)) !== normalizeAnnotationText(annotation.quote))
+    .map((annotation) => annotation.id));
   textHeadings = textSections.flatMap((section, sectionIndex) => section.kind ? [{
     id: `txt-heading-${sectionIndex}`,
     kind: section.kind,
@@ -486,13 +596,36 @@ function txtSectionAt(offset) {
   return low;
 }
 
-function trackTxtNode(element, text, startOffset) {
-  element.textContent = text;
-  const node = element.firstChild;
-  if (!node) return;
+function appendTrackedText(element, text, startOffset) {
+  if (!text) return;
+  const node = document.createTextNode(text);
+  element.append(node);
   const location = { node, start: startOffset, end: startOffset + text.length };
   textNodeLocations.push(location);
   textNodeMap.set(node, location);
+}
+
+function trackTxtNode(element, text, startOffset) {
+  const endOffset = startOffset + text.length;
+  const annotations = activeAnnotations()
+    .filter((annotation) => annotation.format === "txt" && !unavailableAnnotationIds.has(annotation.id)
+      && annotation.location.start < endOffset && startOffset < annotation.location.end)
+    .sort(compareAnnotations);
+  let cursor = startOffset;
+
+  for (const annotation of annotations) {
+    const annotationStart = Math.max(cursor, annotation.location.start, startOffset);
+    const annotationEnd = Math.min(annotation.location.end, endOffset);
+    if (annotationEnd <= annotationStart) continue;
+    appendTrackedText(element, text.slice(cursor - startOffset, annotationStart - startOffset), cursor);
+    const mark = document.createElement("mark");
+    mark.className = `reader-annotation annotation-${annotation.style}`;
+    mark.dataset.annotationId = annotation.id;
+    appendTrackedText(mark, text.slice(annotationStart - startOffset, annotationEnd - startOffset), annotationStart);
+    element.append(mark);
+    cursor = annotationEnd;
+  }
+  appendTrackedText(element, text.slice(cursor - startOffset), cursor);
 }
 
 function appendTxtSection(fragment, section, sectionIndex, scrolling) {
@@ -660,6 +793,129 @@ function updateTxtLocation(offset) {
   readerLocation.setAttribute("aria-label", label ? `Open Contents at ${label}` : "Open Contents");
 }
 
+function showSelectionActions(rect) {
+  const reanchoring = Boolean(annotationMode);
+  selectionActions.classList.toggle("reanchor-mode", reanchoring);
+  selectionHighlight.hidden = reanchoring;
+  selectionUnderline.hidden = reanchoring;
+  selectionReanchorApply.hidden = !reanchoring || !selectionDraft;
+  selectionInstruction.hidden = !reanchoring || Boolean(selectionDraft);
+  selectionInstruction.textContent = annotationMode?.kind === "preview" ? "Review suggested passage" : "Select replacement passage";
+  if (!reanchoring && rect) {
+    selectionActions.style.setProperty("--selection-left", `${Math.max(90, Math.min(innerWidth - 90, rect.left + rect.width / 2))}px`);
+    selectionActions.style.setProperty("--selection-top", `${Math.max(72, rect.top)}px`);
+  }
+  selectionActions.hidden = false;
+  showReaderChrome({ autoHide: false });
+}
+
+function clearSelectionDraft() {
+  if (selectionDraft?.previewCfi && epubRendition) epubRendition.annotations.remove(selectionDraft.previewCfi, "highlight");
+  selectionDraft?.selectionWindow?.getSelection()?.removeAllRanges();
+  selectionDraft = undefined;
+  if (!annotationMode) selectionActions.hidden = true;
+}
+
+function cancelAnnotationMode({ reopen = true } = {}) {
+  const annotationId = annotationMode?.annotationId;
+  clearSelectionDraft();
+  annotationMode = undefined;
+  selectionActions.hidden = true;
+  if (reopen && annotationId && currentBook) openAnnotations(annotationId);
+}
+
+function txtSelection() {
+  const selection = document.getSelection();
+  if (!selection?.rangeCount || selection.isCollapsed) return null;
+  const range = selection.getRangeAt(0);
+  const startLocation = textNodeMap.get(range.startContainer);
+  const endLocation = textNodeMap.get(range.endContainer);
+  if (!startLocation || !endLocation) return null;
+  let start = startLocation.start + range.startOffset;
+  let end = endLocation.start + range.endOffset;
+  if (end < start) [start, end] = [end, start];
+  const raw = textSource.slice(start, end);
+  const leading = raw.match(/^\s*/u)?.[0].length || 0;
+  const trailing = raw.match(/\s*$/u)?.[0].length || 0;
+  start += leading;
+  end -= trailing;
+  if (end <= start) return null;
+  const { volume, chapter } = findTxtHeadingContext(textSections, start);
+  const locationLabel = [volume?.title, chapter?.title].filter(Boolean).join(" · ") || `Around ${formatProgress(txtProgress(start))}`;
+  return {
+    format: "txt",
+    location: { start, end },
+    ...selectionContext(textSource, start, end),
+    locationLabel,
+    progress: txtProgress(start),
+    selectionWindow: window,
+    rect: range.getBoundingClientRect(),
+  };
+}
+
+function acceptSelectionDraft(draft) {
+  const excludedId = annotationMode?.annotationId;
+  if (overlapsExistingAnnotation(draft, excludedId)) {
+    draft.selectionWindow?.getSelection()?.removeAllRanges();
+    selectionDraft = undefined;
+    showToast("Annotations cannot overlap.");
+    if (annotationMode) showSelectionActions();
+    else selectionActions.hidden = true;
+    return;
+  }
+  selectionDraft = draft;
+  showSelectionActions(draft.rect);
+}
+
+function captureTxtSelection() {
+  if (currentBook?.format !== "txt" || annotationsDialog.open || settingsDialog.open || contentsDialog.open) return;
+  const draft = txtSelection();
+  if (draft) acceptSelectionDraft(draft);
+}
+
+function annotationRecord(draft, style) {
+  const existing = annotationMode ? annotationById(annotationMode.annotationId) : null;
+  return {
+    ...existing,
+    id: existing?.id || crypto.randomUUID(),
+    bookId: currentBook.id,
+    bookDriveFileId: currentBook.driveFileId || existing?.bookDriveFileId || null,
+    format: draft.format,
+    style: existing?.style || style,
+    location: draft.location,
+    quote: draft.quote,
+    prefix: draft.prefix,
+    suffix: draft.suffix,
+    locationLabel: draft.locationLabel,
+    progress: draft.progress,
+    note: existing?.note || "",
+    createdAt: existing?.createdAt || now(),
+    updatedAt: now(),
+    deleted: false,
+  };
+}
+
+async function refreshAnnotationSurface(targetOffset) {
+  if (currentBook?.format === "txt" && textSource) await renderTextAt(targetOffset ?? currentTxtOffset());
+  if (currentBook?.format === "epub") renderEpubAnnotations();
+  if (annotationsDialog.open) renderAnnotations();
+}
+
+async function saveSelectionAs(style) {
+  if (!selectionDraft || !currentBook) return;
+  const draft = selectionDraft;
+  const reanchoring = Boolean(annotationMode);
+  const record = annotationRecord(draft, style);
+  clearSelectionDraft();
+  annotationMode = undefined;
+  selectionActions.hidden = true;
+  unavailableAnnotationIds.delete(record.id);
+  await storeCurrentAnnotation(record);
+  await refreshAnnotationSurface(draft.format === "txt" ? draft.location.start : undefined);
+  if (reanchoring) openAnnotations(record.id);
+  else showReaderChrome();
+}
+
 function txtOffsetAtViewport() {
   const readerRect = textReader.getBoundingClientRect();
   const contentRect = textContent.getBoundingClientRect();
@@ -758,7 +1014,414 @@ function renderTextContents(headings) {
   }
 }
 
+function discardNoteChanges() {
+  if (!editingNoteId || noteDraft === noteOriginal || confirm("Discard the unsaved Note changes?")) {
+    editingNoteId = undefined;
+    noteDraft = "";
+    noteOriginal = "";
+    return true;
+  }
+  return false;
+}
+
+function closeAnnotations() {
+  if (!discardNoteChanges()) return;
+  if (annotationsDialog.open) annotationsDialog.close();
+}
+
+function openAnnotations(annotationId) {
+  if (!discardNoteChanges()) return;
+  if (settingsDialog.open) settingsDialog.close();
+  if (contentsDialog.open) contentsDialog.close();
+  expandedAnnotationId = annotationId || expandedAnnotationId;
+  renderAnnotations();
+  showReaderChrome({ autoHide: false });
+  if (!annotationsDialog.open) annotationsDialog.show();
+  if (annotationId) requestAnimationFrame(() => {
+    const summary = annotationsList.querySelector(`[data-annotation-id="${CSS.escape(annotationId)}"] .annotation-summary`);
+    summary?.scrollIntoView({ block: "center" });
+    summary?.focus({ preventScroll: true });
+  });
+}
+
+function toggleAnnotationCard(annotationId) {
+  if (editingNoteId && !discardNoteChanges()) return;
+  expandedAnnotationId = expandedAnnotationId === annotationId ? undefined : annotationId;
+  renderAnnotations();
+  if (expandedAnnotationId) requestAnimationFrame(() => annotationsList.querySelector(`[data-annotation-id="${CSS.escape(annotationId)}"] .annotation-summary`)?.focus());
+}
+
+function beginNoteEdit(annotation) {
+  if (!discardNoteChanges()) return;
+  expandedAnnotationId = annotation.id;
+  editingNoteId = annotation.id;
+  noteOriginal = annotation.note || "";
+  noteDraft = noteOriginal;
+  renderAnnotations();
+  requestAnimationFrame(() => annotationsList.querySelector("textarea")?.focus());
+}
+
+async function commitNote(annotation) {
+  const updated = { ...annotation, note: noteDraft.trim(), updatedAt: now() };
+  editingNoteId = undefined;
+  noteDraft = "";
+  noteOriginal = "";
+  await storeCurrentAnnotation(updated);
+  renderAnnotations();
+}
+
+async function changeAnnotationStyle(annotation) {
+  if (!discardNoteChanges()) return;
+  const updated = { ...annotation, style: annotation.style === "highlight" ? "underline" : "highlight", updatedAt: now() };
+  await storeCurrentAnnotation(updated);
+  await refreshAnnotationSurface();
+}
+
+async function removeAnnotation(annotation) {
+  if (!discardNoteChanges() || !confirm("Delete this Annotation and its Note?")) return;
+  if (annotation.bookDriveFileId || currentBook?.driveFileId) {
+    await storeCurrentAnnotation({
+      ...annotation,
+      bookDriveFileId: annotation.bookDriveFileId || currentBook.driveFileId,
+      deleted: true,
+      updatedAt: now(),
+    });
+  } else {
+    await deleteAnnotation(annotation.id);
+    currentAnnotations = currentAnnotations.filter((candidate) => candidate.id !== annotation.id);
+  }
+  unavailableAnnotationIds.delete(annotation.id);
+  expandedAnnotationId = undefined;
+  await refreshAnnotationSurface();
+}
+
+function annotationButton(label, action, className = "") {
+  return button(label, className, () => Promise.resolve(action()).catch((error) => showToast(error.message)));
+}
+
+function renderAnnotationContext(annotation) {
+  const context = document.createElement("blockquote");
+  context.className = "annotation-context";
+  const before = document.createElement("span");
+  before.textContent = annotation.prefix || "";
+  const passage = document.createElement("mark");
+  passage.textContent = annotation.quote;
+  const after = document.createElement("span");
+  after.textContent = annotation.suffix || "";
+  context.append(before, passage, after);
+  return context;
+}
+
+function renderNote(annotation, details) {
+  if (editingNoteId === annotation.id) {
+    const editor = document.createElement("div");
+    editor.className = "note-editor";
+    const textarea = document.createElement("textarea");
+    textarea.setAttribute("aria-label", "Note");
+    textarea.value = noteDraft;
+    textarea.addEventListener("input", () => { noteDraft = textarea.value; });
+    const actions = document.createElement("div");
+    actions.className = "annotation-actions";
+    actions.append(
+      annotationButton("Save", () => commitNote(annotation), "primary-button"),
+      annotationButton("Cancel", () => {
+        editingNoteId = undefined;
+        noteDraft = "";
+        noteOriginal = "";
+        renderAnnotations();
+      }),
+    );
+    editor.append(textarea, actions);
+    details.append(editor);
+  } else if (annotation.note) {
+    const note = document.createElement("p");
+    note.className = "note-text";
+    note.textContent = annotation.note;
+    details.append(note);
+  }
+}
+
+function renderMoreActions(annotation, unavailable) {
+  const more = document.createElement("details");
+  more.className = "annotation-more";
+  const summary = document.createElement("summary");
+  summary.textContent = "More";
+  const menu = document.createElement("div");
+  menu.className = "annotation-more-menu";
+  menu.append(annotationButton(`Change to ${annotation.style === "highlight" ? "underline" : "highlight"}`, () => changeAnnotationStyle(annotation)));
+  if (!unavailable) menu.append(annotationButton("Re-anchor", () => startManualReanchor(annotation)));
+  menu.append(annotationButton("Delete annotation", () => removeAnnotation(annotation), "remove-button"));
+  more.append(summary, menu);
+  return more;
+}
+
+function renderAnnotationCard(annotation) {
+  const unavailable = unavailableAnnotationIds.has(annotation.id);
+  const card = document.createElement("article");
+  card.className = "annotation-card";
+  card.dataset.annotationId = annotation.id;
+  const summary = document.createElement("button");
+  summary.type = "button";
+  summary.className = "annotation-summary";
+  summary.setAttribute("aria-expanded", String(expandedAnnotationId === annotation.id));
+  summary.addEventListener("click", () => toggleAnnotationCard(annotation.id));
+  const meta = document.createElement("span");
+  meta.className = "annotation-meta";
+  const location = document.createElement("span");
+  location.textContent = annotationLocationLabel(annotation);
+  if (unavailable) {
+    location.textContent = "Location unavailable";
+    location.className = "annotation-unavailable";
+  }
+  const style = document.createElement("span");
+  style.className = "annotation-style";
+  style.textContent = annotation.style === "highlight" ? "Highlight" : "Underline";
+  meta.append(location, style);
+  const preview = document.createElement("span");
+  preview.className = "annotation-preview";
+  preview.textContent = annotation.quote;
+  summary.append(meta, preview);
+  if (annotation.note) {
+    const notePreview = document.createElement("span");
+    notePreview.className = "annotation-note-preview";
+    notePreview.textContent = annotation.note;
+    summary.append(notePreview);
+  }
+  card.append(summary);
+
+  if (expandedAnnotationId === annotation.id) {
+    const details = document.createElement("div");
+    details.className = "annotation-details";
+    details.append(renderAnnotationContext(annotation));
+    renderNote(annotation, details);
+    const actions = document.createElement("div");
+    actions.className = "annotation-actions";
+    if (unavailable) {
+      actions.append(
+        annotationButton("Find matching passage", () => findMatchingPassages(annotation)),
+        annotationButton("Re-anchor manually", () => startManualReanchor(annotation)),
+      );
+    } else actions.append(annotationButton("Go to passage", () => goToAnnotation(annotation)));
+    actions.append(
+      annotationButton(annotation.note ? "Edit note" : "Add note", () => beginNoteEdit(annotation)),
+      renderMoreActions(annotation, unavailable),
+    );
+    details.append(actions);
+    renderSuggestions(annotation, details);
+    card.append(details);
+  }
+  return card;
+}
+
+function renderAnnotations() {
+  const annotations = activeAnnotations().sort(compareAnnotations);
+  annotationsCount.textContent = `(${annotations.length})`;
+  annotationsList.replaceChildren();
+  if (!annotations.length) {
+    const empty = document.createElement("div");
+    empty.className = "annotation-empty";
+    const title = document.createElement("strong");
+    title.textContent = "No Annotations yet";
+    const guidance = document.createElement("span");
+    guidance.textContent = "Select text, then choose Highlight or Underline.";
+    empty.append(title, guidance);
+    annotationsList.append(empty);
+    return;
+  }
+  annotationsList.append(...annotations.map(renderAnnotationCard));
+}
+
+async function jumpToTextOffset(offset) {
+  if (textRenderMode === "pages") await renderPagedText(txtSectionAt(offset), offset, { save: true });
+  else {
+    restoreScrolledTxtOffset(offset);
+    queuePosition({ offset }, txtProgress(offset));
+    updateTxtLocation(offset);
+  }
+}
+
+function focusReader() {
+  requestAnimationFrame(() => {
+    if (currentBook?.format === "txt") textReader.focus({ preventScroll: true });
+    else epubReader.querySelector("iframe")?.contentWindow?.focus();
+  });
+}
+
+async function goToAnnotation(annotation) {
+  if (!discardNoteChanges()) return;
+  if (annotationsDialog.open) annotationsDialog.close();
+  try {
+    if (annotation.format === "txt") {
+      if (normalizeAnnotationText(textSource.slice(annotation.location.start, annotation.location.end)) !== normalizeAnnotationText(annotation.quote)) throw new Error("Location unavailable");
+      await jumpToTextOffset(annotation.location.start);
+    } else {
+      const range = await epubPublication.getRange(annotation.location.cfi);
+      if (!range || normalizeAnnotationText(range.toString()) !== normalizeAnnotationText(annotation.quote)) throw new Error("Location unavailable");
+      await epubRendition.display(annotation.location.cfi);
+    }
+    unavailableAnnotationIds.delete(annotation.id);
+    focusReader();
+  } catch {
+    unavailableAnnotationIds.add(annotation.id);
+    openAnnotations(annotation.id);
+    showToast("This Annotation's location is unavailable.");
+  }
+}
+
+function startManualReanchor(annotation) {
+  if (!discardNoteChanges()) return;
+  if (annotationsDialog.open) annotationsDialog.close();
+  clearSelectionDraft();
+  annotationMode = { kind: "manual", annotationId: annotation.id };
+  showSelectionActions();
+  focusReader();
+}
+
+function domTextSource(root) {
+  const entries = [];
+  let source = "";
+  const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const start = source.length;
+    source += node.data;
+    entries.push({ node, start, end: source.length });
+  }
+  return { source, entries };
+}
+
+function domRangeAt(document_, entries, start, end) {
+  const startEntry = entries.find((entry) => start >= entry.start && start < entry.end);
+  const endEntry = entries.find((entry) => end > entry.start && end <= entry.end);
+  if (!startEntry || !endEntry) return null;
+  const range = document_.createRange();
+  range.setStart(startEntry.node, start - startEntry.start);
+  range.setEnd(endEntry.node, end - endEntry.start);
+  return range;
+}
+
+async function findEpubMatches(annotation) {
+  const suggestions = [];
+  let oldSpine = 0;
+  try { oldSpine = new EpubCFI(annotation.location.cfi).spinePos; } catch { /* Use the first section as fallback. */ }
+
+  for (const section of epubPublication.spine.spineItems) {
+    try {
+      await section.load(epubPublication.load.bind(epubPublication));
+      const root = section.document.body || section.document.documentElement;
+      const indexed = domTextSource(root);
+      const matches = findAnnotationMatches(indexed.source, { ...annotation, offset: 0 });
+      for (const match of matches) {
+        const range = domRangeAt(section.document, indexed.entries, match.start, match.end);
+        if (!range) continue;
+        const cfi = section.cfiFromRange(range);
+        const { label, progress } = epubLocation(cfi);
+        suggestions.push({
+          format: "epub",
+          location: { cfi },
+          ...selectionContext(indexed.source, match.start, match.end),
+          locationLabel: label,
+          progress,
+          contextScore: match.contextScore,
+          spineDistance: Math.abs(section.index - oldSpine),
+        });
+      }
+    } finally {
+      section.unload();
+    }
+  }
+  return suggestions
+    .sort((left, right) => right.contextScore - left.contextScore || left.spineDistance - right.spineDistance || left.progress - right.progress)
+    .slice(0, 20);
+}
+
+async function findMatchingPassages(annotation) {
+  suggestionState.set(annotation.id, { loading: true, matches: [] });
+  renderAnnotations();
+  try {
+    const matches = annotation.format === "txt"
+      ? findAnnotationMatches(textSource, { ...annotation, offset: annotation.location.start }).map((match) => {
+        const { volume, chapter } = findTxtHeadingContext(textSections, match.start);
+        const progress = txtProgress(match.start);
+        return {
+          format: "txt",
+          location: { start: match.start, end: match.end },
+          ...selectionContext(textSource, match.start, match.end),
+          locationLabel: [volume?.title, chapter?.title].filter(Boolean).join(" · ") || `Around ${formatProgress(progress)}`,
+          progress,
+          contextScore: match.contextScore,
+        };
+      })
+      : await findEpubMatches(annotation);
+    suggestionState.set(annotation.id, { loading: false, matches });
+  } catch (error) {
+    suggestionState.set(annotation.id, { loading: false, matches: [], error: error.message });
+  }
+  renderAnnotations();
+}
+
+async function previewReanchor(annotation, suggestion) {
+  if (!discardNoteChanges()) return;
+  if (annotationsDialog.open) annotationsDialog.close();
+  annotationMode = { kind: "preview", annotationId: annotation.id };
+  selectionDraft = suggestion;
+  if (suggestion.format === "txt") {
+    await jumpToTextOffset(suggestion.location.start);
+    const start = findTxtLocation(suggestion.location.start);
+    const end = findTxtLocation(suggestion.location.end - 1);
+    if (start && end) {
+      const range = document.createRange();
+      range.setStart(start.node, suggestion.location.start - start.start);
+      range.setEnd(end.node, suggestion.location.end - end.start);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      selectionDraft = { ...suggestion, selectionWindow: window };
+    }
+  } else {
+    await epubRendition.display(suggestion.location.cfi);
+    epubRendition.annotations.highlight(
+      suggestion.location.cfi,
+      {},
+      null,
+      "moushroom-preview",
+      { fill: settings.textColor, "fill-opacity": "0.28", "mix-blend-mode": "normal" },
+    );
+    selectionDraft = { ...suggestion, previewCfi: suggestion.location.cfi };
+  }
+  showSelectionActions();
+  focusReader();
+}
+
+function renderSuggestions(annotation, details) {
+  const state = suggestionState.get(annotation.id);
+  if (!state) return;
+  const suggestions = document.createElement("div");
+  suggestions.className = "annotation-suggestions";
+  if (state.loading) suggestions.textContent = "Looking for exact matches…";
+  else if (state.error) suggestions.textContent = `Matching stopped: ${state.error}`;
+  else if (!state.matches.length) suggestions.textContent = "No exact matches found. Re-anchor manually instead.";
+  else {
+    for (const suggestion of state.matches) {
+      const candidate = document.createElement("button");
+      candidate.type = "button";
+      candidate.className = "suggestion-button";
+      const location = document.createElement("strong");
+      location.textContent = suggestion.locationLabel;
+      const excerpt = document.createElement("small");
+      excerpt.textContent = `${suggestion.prefix.slice(-70)}${suggestion.quote}${suggestion.suffix.slice(0, 70)}`;
+      candidate.append(location, excerpt);
+      candidate.addEventListener("click", () => previewReanchor(annotation, suggestion).catch((error) => showToast(error.message)));
+      suggestions.append(candidate);
+    }
+  }
+  details.append(suggestions);
+}
+
 function openContents() {
+  if (annotationsDialog.open) {
+    if (!discardNoteChanges()) return;
+    annotationsDialog.close();
+  }
   renderTextContents(textHeadings);
   if (settingsDialog.open) closeSettings();
   showReaderChrome({ autoHide: false });
@@ -804,6 +1467,7 @@ async function openEpub() {
     }
     queuePosition({ cfi: location.start?.cfi }, Number.isFinite(progress) ? progress : currentBook.progress);
   });
+  epubRendition.on("selected", (cfiRange, contents) => captureEpubSelection(cfiRange, contents));
   epubRendition.on("keyup", (event) => handleReaderKey(event));
   epubRendition.on("click", toggleReaderChrome);
   epubRendition.on("mousemove", revealChromeForMouse);
@@ -815,6 +1479,94 @@ async function openEpub() {
     const cfi = epubRendition.currentLocation()?.start?.cfi;
     if (cfi) queuePosition({ cfi }, epubPublication.locations.percentageFromCfi(cfi));
   }).catch(() => {});
+}
+
+function epubLocation(cfi) {
+  try {
+    const parsed = new EpubCFI(cfi);
+    const section = epubPublication.spine.get(parsed.spinePos);
+    const items = [];
+    const flatten = (entries) => entries.forEach((entry) => {
+      items.push(entry);
+      flatten(entry.subitems || []);
+    });
+    flatten(epubPublication.navigation?.toc || []);
+    const sectionHref = section?.href?.split("#")[0];
+    const item = items.find((candidate) => candidate.href?.split("#")[0] === sectionHref);
+    const progress = epubPublication.locations.length()
+      ? epubPublication.locations.percentageFromCfi(cfi)
+      : parsed.spinePos / Math.max(1, epubPublication.spine.length - 1);
+    return { label: item?.label?.trim() || `Around ${formatProgress(progress)}`, progress };
+  } catch {
+    return { label: `Around ${formatProgress(currentBook?.progress)}`, progress: currentBook?.progress || 0 };
+  }
+}
+
+function epubSelectionContext(range, length = 180) {
+  try {
+    const root = range.commonAncestorContainer.ownerDocument.body || range.commonAncestorContainer.ownerDocument.documentElement;
+    const before = range.cloneRange();
+    before.selectNodeContents(root);
+    before.setEnd(range.startContainer, range.startOffset);
+    const after = range.cloneRange();
+    after.selectNodeContents(root);
+    after.setStart(range.endContainer, range.endOffset);
+    return {
+      prefix: before.toString().slice(-length),
+      suffix: after.toString().slice(0, length),
+    };
+  } catch {
+    return { prefix: "", suffix: "" };
+  }
+}
+
+function captureEpubSelection(cfiRange, contents) {
+  const selection = contents.window.getSelection();
+  if (!selection?.rangeCount || selection.isCollapsed) return;
+  const range = selection.getRangeAt(0);
+  const quote = range.toString().trim();
+  if (!quote) return;
+  const frameRect = contents.window.frameElement?.getBoundingClientRect() || { left: 0, top: 0 };
+  const rangeRect = range.getBoundingClientRect();
+  const { label, progress } = epubLocation(cfiRange);
+  acceptSelectionDraft({
+    format: "epub",
+    location: { cfi: cfiRange },
+    quote,
+    ...epubSelectionContext(range),
+    locationLabel: label,
+    progress,
+    selectionWindow: contents.window,
+    rect: { left: frameRect.left + rangeRect.left, top: frameRect.top + rangeRect.top, width: rangeRect.width },
+  });
+}
+
+function renderEpubAnnotations() {
+  if (!epubRendition) return;
+  for (const rendered of renderedEpubAnnotations.values()) epubRendition.annotations.remove(rendered.cfi, rendered.style);
+  renderedEpubAnnotations.clear();
+  for (const annotation of activeAnnotations().filter((candidate) => candidate.format === "epub")) {
+    try {
+      const activate = (event) => {
+        event?.preventDefault();
+        event?.stopPropagation();
+        openAnnotations(annotation.id);
+      };
+      epubRendition.annotations[annotation.style](
+        annotation.location.cfi,
+        { annotationId: annotation.id },
+        activate,
+        `moushroom-${annotation.style}`,
+        annotation.style === "highlight"
+          ? { fill: settings.textColor, "fill-opacity": "0.17", "mix-blend-mode": "normal" }
+          : { stroke: settings.textColor, "stroke-opacity": "0.72", "mix-blend-mode": "normal" },
+      );
+      renderedEpubAnnotations.set(annotation.id, { cfi: annotation.location.cfi, style: annotation.style });
+      unavailableAnnotationIds.delete(annotation.id);
+    } catch {
+      unavailableAnnotationIds.add(annotation.id);
+    }
+  }
 }
 
 async function openPdf() {
@@ -880,6 +1632,10 @@ async function navigateTxtPages(direction) {
 
 async function navigateReader(direction) {
   if (!currentBook) return;
+  if (selectionDraft) {
+    clearSelectionDraft();
+    if (annotationMode) showSelectionActions();
+  }
   if (currentBook.format === "txt") {
     if (textRenderMode === "pages") await navigateTxtPages(direction);
     else textReader.scrollBy({ top: direction * textReader.clientHeight * 0.82, behavior: "smooth" });
@@ -892,10 +1648,20 @@ async function navigateReader(direction) {
 }
 
 function handleReaderKey(event) {
+  if (event.key === "Escape" && annotationMode) {
+    event.preventDefault();
+    return cancelAnnotationMode();
+  }
+  if (event.key === "Escape" && selectionDraft) {
+    event.preventDefault();
+    return clearSelectionDraft();
+  }
   if (event.key === "Escape" && settingsDialog.open) return closeSettings();
   if (event.key === "Escape" && contentsDialog.open) return contentsDialog.close();
-  if (!readerView.classList.contains("active") || settingsDialog.open || contentsDialog.open) return;
+  if (event.key === "Escape" && annotationsDialog.open) return closeAnnotations();
+  if (!readerView.classList.contains("active") || settingsDialog.open || contentsDialog.open || annotationsDialog.open) return;
   if (event.key === "Tab") showReaderChrome();
+  if (event.shiftKey) return;
   if (/INPUT|SELECT|TEXTAREA/.test(event.target?.tagName)) return;
   if (["ArrowLeft", "PageUp"].includes(event.key)) {
     event.preventDefault();
@@ -920,6 +1686,9 @@ function handleSwipe(start, end) {
 }
 
 async function returnToLibrary() {
+  if (annotationsDialog.open && !discardNoteChanges()) return;
+  if (annotationsDialog.open) annotationsDialog.close();
+  cancelAnnotationMode({ reopen: false });
   clearTimeout(readerChromeTimer);
   await flushPosition();
   currentBook = undefined;
@@ -934,6 +1703,10 @@ async function enterLibrary() {
 }
 
 function openSettings() {
+  if (annotationsDialog.open) {
+    if (!discardNoteChanges()) return;
+    annotationsDialog.close();
+  }
   document.querySelector("#pdf-appearance-note").hidden = currentBook?.format !== "pdf";
   if (contentsDialog.open) contentsDialog.close();
   showReaderChrome({ autoHide: false });
@@ -1048,6 +1821,16 @@ const drive = createDriveSync({
     applySettings({ refreshForm: settingsDialog.open });
     if (settingsDialog.open) renderPresets();
   },
+  async onAnnotationsChange() {
+    if (!currentBook) return;
+    await loadCurrentAnnotations();
+    if (currentBook.format === "txt" && textSource) {
+      unavailableAnnotationIds = new Set(activeAnnotations()
+        .filter((annotation) => annotation.format === "txt" && normalizeAnnotationText(textSource.slice(annotation.location.start, annotation.location.end)) !== normalizeAnnotationText(annotation.quote))
+        .map((annotation) => annotation.id));
+    }
+    await refreshAnnotationSurface();
+  },
 });
 
 fileInput.addEventListener("change", () => importFiles(fileInput.files).catch((error) => showToast(error.message)));
@@ -1058,15 +1841,26 @@ document.querySelector("#reader-settings").addEventListener("click", openSetting
 document.querySelector("#settings-back").addEventListener("click", closeSettings);
 document.querySelector("#reader-back").addEventListener("click", returnToLibrary);
 readerContents.addEventListener("click", openContents);
+readerAnnotations.addEventListener("click", () => openAnnotations());
 readerLocation.addEventListener("click", openContents);
 readerLocation.addEventListener("pointerup", () => readerLocation.blur());
 document.querySelector("#contents-close").addEventListener("click", () => contentsDialog.close());
+document.querySelector("#annotations-close").addEventListener("click", closeAnnotations);
+selectionHighlight.addEventListener("click", () => saveSelectionAs("highlight").catch((error) => showToast(error.message)));
+selectionUnderline.addEventListener("click", () => saveSelectionAs("underline").catch((error) => showToast(error.message)));
+selectionReanchorApply.addEventListener("click", () => saveSelectionAs().catch((error) => showToast(error.message)));
+document.querySelector("#selection-cancel").addEventListener("click", () => (annotationMode ? cancelAnnotationMode() : clearSelectionDraft()));
 document.querySelector("#reader-prev").addEventListener("click", () => navigateReader(-1));
 document.querySelector("#reader-next").addEventListener("click", () => navigateReader(1));
 driveButton.addEventListener("click", () => (drive.connected ? drive.sync() : drive.connect()).catch((error) => showToast(error.message)));
 document.addEventListener("keydown", handleReaderKey);
 contentsDialog.addEventListener("close", () => showReaderChrome());
 settingsDialog.addEventListener("close", () => showReaderChrome());
+annotationsDialog.addEventListener("close", () => showReaderChrome());
+annotationsDialog.addEventListener("cancel", (event) => {
+  event.preventDefault();
+  closeAnnotations();
+});
 readerChrome.addEventListener("pointerenter", () => clearTimeout(readerChromeTimer));
 readerChrome.addEventListener("pointerleave", () => showReaderChrome());
 readerChrome.addEventListener("pointerup", (event) => {
@@ -1075,6 +1869,20 @@ readerChrome.addEventListener("pointerup", (event) => {
 });
 readerStage.addEventListener("pointermove", revealChromeForMouse);
 readerStage.addEventListener("click", toggleReaderChrome);
+readerStage.addEventListener("pointerdown", (event) => {
+  if (selectionDraft && !annotationMode && !event.target.closest?.(".reader-annotation")) clearSelectionDraft();
+});
+textReader.addEventListener("pointerup", () => setTimeout(captureTxtSelection));
+textReader.addEventListener("keyup", () => setTimeout(captureTxtSelection));
+textReader.addEventListener("click", (event) => {
+  const annotation = event.target.closest?.(".reader-annotation");
+  if (!annotation) return;
+  event.stopPropagation();
+  openAnnotations(annotation.dataset.annotationId);
+});
+document.addEventListener("selectionchange", () => {
+  if (currentBook?.format === "txt" && readerView.classList.contains("active")) requestAnimationFrame(captureTxtSelection);
+});
 
 let stageTouch;
 readerStage.addEventListener("touchstart", (event) => { stageTouch = event.changedTouches[0]; }, { passive: true });

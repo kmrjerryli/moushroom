@@ -17,6 +17,7 @@ The name joins three personal ideas without exposing private biographical detail
 - Import and reopen UTF-8 or GB-family Chinese TXT, unencrypted EPUB, and non-password-protected PDF.
 - Automatic TXT volume/chapter contents, chapter-separated pagination, saved location, and a distraction-free reader.
 - Shared themes and typography for TXT/EPUB; fixed-layout PDF zoom, page controls, dimming, and an optional night filter.
+- Highlights, underlines, attached Notes, collected Annotations, navigation, and Reader-confirmed Re-anchoring for TXT/EPUB.
 - Local books, reading positions, preferences, and presets in IndexedDB.
 - Installable PWA with an offline application shell.
 - Optional per-reader Google Drive synchronization. Access tokens stay in memory.

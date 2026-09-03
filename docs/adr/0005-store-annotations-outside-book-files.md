@@ -1,0 +1,3 @@
+# Store Annotations outside book files with format-native anchors
+
+Moushroom will store Annotations as separate reader-owned state rather than modifying imported book files. TXT Annotations use source character ranges and EPUB Annotations use CFI ranges; every record also retains the selected passage and nearby text so collection display and Reader-confirmed Re-anchoring survive an unresolvable primary location. Local-only Annotations remain in the browser, while Annotations for Drive-backed books synchronize through a dedicated private annotation state file so older clients cannot erase fields they do not recognize; PDF Annotations are deferred until its canvas-only reader gains a stable text layer.

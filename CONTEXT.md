@@ -35,3 +35,15 @@ _Avoid_: Demo novel, test book, bundled library
 **Verified Platform**:
 A device and browser combination that has passed the Core Reading checklist on physical hardware.
 _Avoid_: Compatible platform, should work
+
+**Annotation**:
+A passage a Reader has deliberately marked by highlighting or underlining; it may carry a Note.
+_Avoid_: Highlight (when referring to the saved item), comment, markup
+
+**Note**:
+Reader-authored text attached to one Annotation; an Annotation has at most one Note.
+_Avoid_: Comment
+
+**Re-anchoring**:
+A Reader-confirmed replacement of an Annotation's passage and location that preserves its style and Note.
+_Avoid_: Relinking, automatic repair, recreating the Annotation
