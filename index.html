@@ -32,8 +32,15 @@
             <span><strong id="library-title">Moushroom</strong><small>书菌 · Shūjūn</small></span>
           </button>
           <nav aria-label="Application">
-            <button id="library-settings" class="quiet-button">Appearance</button>
-            <button id="drive-button" class="quiet-button" aria-describedby="drive-status">Connect Drive</button>
+            <button id="library-settings" class="quiet-button" aria-label="Appearance">
+              <span class="btn-icon" aria-hidden="true">Aa</span><span class="btn-label">Appearance</span>
+            </button>
+            <button id="drive-button" class="quiet-button" aria-describedby="drive-status" aria-label="Connect Drive">
+              <span class="btn-icon" aria-hidden="true">☁</span><span class="btn-label">Connect Drive</span>
+            </button>
+            <button id="drive-disconnect" class="quiet-button" aria-label="Disconnect Drive" hidden>
+              <span class="btn-icon" aria-hidden="true">⎋</span><span class="btn-label">Disconnect</span>
+            </button>
           </nav>
         </header>
 
@@ -61,9 +68,15 @@
               <strong id="reader-title">Book</strong>
               <span id="reader-progress">0%</span>
             </div>
-            <button id="reader-contents" class="quiet-button" hidden>Contents</button>
-            <button id="reader-annotations" class="quiet-button" hidden>Annotations</button>
-            <button id="reader-settings" class="quiet-button">Appearance</button>
+            <button id="reader-contents" class="quiet-button" aria-label="Contents" hidden>
+              <span class="btn-icon" aria-hidden="true">☰</span><span class="btn-label">Contents</span>
+            </button>
+            <button id="reader-annotations" class="quiet-button" aria-label="Annotations" hidden>
+              <span class="btn-icon" aria-hidden="true">✎</span><span class="btn-label">Annotations</span>
+            </button>
+            <button id="reader-settings" class="quiet-button" aria-label="Appearance">
+              <span class="btn-icon" aria-hidden="true">Aa</span><span class="btn-label">Appearance</span>
+            </button>
             <div class="reader-nav" aria-label="Page navigation">
               <button id="reader-prev" class="icon-button" aria-label="Previous page">‹</button>
               <button id="reader-next" class="icon-button" aria-label="Next page">›</button>
@@ -87,7 +100,10 @@
           </div>
           <div id="epub-reader" class="epub-reader" hidden></div>
           <div id="pdf-reader" class="pdf-reader" hidden>
-            <div id="pdf-page-wrap" class="pdf-page-wrap"><canvas id="pdf-canvas"></canvas></div>
+            <div id="pdf-page-wrap" class="pdf-page-wrap">
+              <canvas id="pdf-canvas"></canvas>
+              <div id="pdf-text-layer" class="textLayer"></div>
+            </div>
           </div>
         </main>
         <footer class="reader-footer" aria-label="Reading location">
@@ -95,70 +111,72 @@
           <span id="reader-footer-progress" class="reader-footer-progress">0%</span>
         </footer>
       </section>
-
-      <dialog id="settings-dialog" class="settings-dialog" aria-labelledby="settings-title">
-        <header class="app-header compact-header">
-          <button id="settings-back" class="icon-button" aria-label="Close appearance">×</button>
-          <div><p class="eyebrow">Moushroom</p><h1 id="settings-title">Appearance</h1></div>
-        </header>
-        <main class="settings-main">
-          <p id="pdf-appearance-note" class="fixed-layout-note" hidden><strong>PDF is fixed-layout.</strong> Font, color, spacing, and column controls apply to TXT and EPUB only. Use the PDF toolbar for zoom, dimming, and night filtering.</p>
-          <form id="settings-form">
-            <fieldset>
-              <legend>Theme</legend>
-              <div class="theme-picker">
-                <button type="button" data-theme-choice="light">Light</button>
-                <button type="button" data-theme-choice="dark">Dark</button>
-                <button type="button" data-theme-choice="sepia">Sepia</button>
-              </div>
-            </fieldset>
-
-            <div class="settings-grid">
-              <label>TXT layout
-                <select id="setting-txt-mode">
-                  <option value="pages">Pages</option>
-                  <option value="scroll">Continuous scroll</option>
-                </select>
-              </label>
-              <label>Font family
-                <select id="setting-font-family">
-                  <option value="Georgia, 'Times New Roman', serif">Georgia</option>
-                  <option value="Charter, 'Bitstream Charter', Georgia, serif">Charter</option>
-                  <option value="system-ui, -apple-system, sans-serif">System sans</option>
-                  <option value="ui-monospace, SFMono-Regular, Menlo, monospace">Monospace</option>
-                </select>
-              </label>
-              <label>Font size <output id="font-size-output"></output>
-                <input id="setting-font-size" type="range" min="14" max="34" step="1" />
-              </label>
-              <label>Text color <input id="setting-text-color" type="color" /></label>
-              <label>Background color <input id="setting-background-color" type="color" /></label>
-              <label>Line height <output id="line-height-output"></output>
-                <input id="setting-line-height" type="range" min="1.2" max="2.2" step="0.05" />
-              </label>
-              <label>Paragraph spacing <output id="paragraph-spacing-output"></output>
-                <input id="setting-paragraph-spacing" type="range" min="0" max="2.5" step="0.1" />
-              </label>
-              <label>Reading-column width <output id="column-width-output"></output>
-                <input id="setting-column-width" type="range" min="480" max="1100" step="20" />
-              </label>
-              <label>Side margins <output id="margin-output"></output>
-                <input id="setting-margins" type="range" min="12" max="80" step="2" />
-              </label>
-            </div>
-
-            <div class="form-actions"><button id="restore-defaults" type="button" class="quiet-button">Restore defaults</button></div>
-          </form>
-
-          <section class="presets" aria-labelledby="presets-title">
-            <div class="preset-heading"><div><p class="eyebrow">Reusable styles</p><h2 id="presets-title">Presets</h2></div>
-              <div class="preset-save"><label for="preset-name" class="sr-only">Preset name</label><input id="preset-name" maxlength="40" placeholder="Preset name" /><button id="save-preset" class="primary-button">Save current</button></div>
-            </div>
-            <div id="preset-list" class="preset-list"></div>
-          </section>
-        </main>
-      </dialog>
     </div>
+
+    <dialog id="settings-dialog" class="settings-dialog" aria-labelledby="settings-title">
+      <header class="app-header compact-header">
+        <button id="settings-back" class="icon-button" aria-label="Close appearance">×</button>
+        <div><p class="eyebrow">Moushroom</p><h1 id="settings-title">Appearance</h1></div>
+      </header>
+      <main class="settings-main">
+        <p id="pdf-appearance-note" class="fixed-layout-note" hidden><strong>PDF is fixed-layout.</strong> Font, color, spacing, and column controls apply to TXT and EPUB only. Use the PDF toolbar for zoom, dimming, and night filtering; PDF text can still be selected and outlines appear in Contents when available.</p>
+        <form id="settings-form">
+          <fieldset>
+            <legend>Theme</legend>
+            <div class="theme-picker">
+              <button type="button" data-theme-choice="light">Light</button>
+              <button type="button" data-theme-choice="dark">Dark</button>
+              <button type="button" data-theme-choice="sepia">Sepia</button>
+            </div>
+          </fieldset>
+
+          <div class="settings-grid">
+            <label>TXT layout
+              <select id="setting-txt-mode">
+                <option value="pages">Pages</option>
+                <option value="scroll">Continuous scroll</option>
+              </select>
+            </label>
+            <label>Font family
+              <select id="setting-font-family">
+                <option value="Georgia, 'Times New Roman', 'Songti SC', 'STSong', 'Noto Serif CJK SC', 'Source Han Serif SC', serif">Serif · 宋体 (Georgia)</option>
+                <option value="Charter, 'Bitstream Charter', Georgia, 'Songti SC', 'STSong', 'Noto Serif CJK SC', serif">Charter · 书宋</option>
+                <option value="'Kaiti SC', 'STKaiti', 'KaiTi', 'LXGW WenKai', Georgia, serif">Kaiti · 楷体</option>
+                <option value="system-ui, -apple-system, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">Sans · 黑体</option>
+                <option value="ui-monospace, SFMono-Regular, Menlo, 'PingFang SC', 'Noto Sans Mono CJK SC', monospace">Monospace · 等宽</option>
+              </select>
+            </label>
+            <label>Font size <output id="font-size-output"></output>
+              <input id="setting-font-size" type="range" min="14" max="34" step="1" />
+            </label>
+            <label>Text color <input id="setting-text-color" type="color" /></label>
+            <label>Background color <input id="setting-background-color" type="color" /></label>
+            <label>Line height <output id="line-height-output"></output>
+              <input id="setting-line-height" type="range" min="1.2" max="2.2" step="0.05" />
+            </label>
+            <label>Paragraph spacing <output id="paragraph-spacing-output"></output>
+              <input id="setting-paragraph-spacing" type="range" min="0" max="2.5" step="0.1" />
+            </label>
+            <label>Reading-column width <output id="column-width-output"></output>
+              <input id="setting-column-width" type="range" min="480" max="1100" step="20" />
+            </label>
+            <label>Side margins <output id="margin-output"></output>
+              <input id="setting-margins" type="range" min="12" max="80" step="2" />
+            </label>
+          </div>
+
+          <div class="form-actions"><button id="restore-defaults" type="button" class="quiet-button">Restore defaults</button></div>
+        </form>
+
+        <section class="presets" aria-labelledby="presets-title">
+          <div class="preset-heading"><div><p class="eyebrow">Reusable styles</p><h2 id="presets-title">Presets</h2></div>
+            <div class="preset-save"><label for="preset-name" class="sr-only">Preset name</label><input id="preset-name" maxlength="40" placeholder="Preset name" /><button id="save-preset" class="primary-button">Save current</button></div>
+          </div>
+          <div id="preset-list" class="preset-list"></div>
+        </section>
+      </main>
+    </dialog>
+
     <dialog id="annotations-dialog" class="settings-dialog annotation-dialog" aria-labelledby="annotations-title">
       <header class="app-header compact-header">
         <button id="annotations-close" class="icon-button" aria-label="Close annotations">×</button>
@@ -168,6 +186,7 @@
         <div id="annotations-list" class="annotations-list"></div>
       </main>
     </dialog>
+
     <dialog id="contents-dialog" class="contents-dialog" aria-labelledby="contents-title">
       <header>
         <div><p class="eyebrow">Moushroom</p><h2 id="contents-title">Contents</h2></div>
@@ -175,6 +194,24 @@
       </header>
       <nav id="contents-list" aria-label="Book contents"></nav>
     </dialog>
+
+    <dialog id="prompt-dialog" class="prompt-dialog" aria-labelledby="prompt-title">
+      <form id="prompt-form" method="dialog">
+        <header class="prompt-header">
+          <h2 id="prompt-title">Confirm</h2>
+          <button id="prompt-close" type="button" class="icon-button" aria-label="Close">×</button>
+        </header>
+        <div class="prompt-body">
+          <p id="prompt-message"></p>
+          <input id="prompt-input" hidden />
+        </div>
+        <footer class="prompt-actions">
+          <button id="prompt-cancel" type="button" class="quiet-button">Cancel</button>
+          <button id="prompt-confirm" type="submit" class="primary-button">Confirm</button>
+        </footer>
+      </form>
+    </dialog>
+
     <div id="selection-actions" class="selection-actions" role="toolbar" aria-label="Annotation actions" hidden>
       <span id="selection-instruction" class="selection-instruction" hidden></span>
       <button id="selection-highlight" type="button">Highlight</button>
@@ -182,7 +219,7 @@
       <button id="selection-reanchor-apply" type="button" hidden>Set as new passage</button>
       <button id="selection-cancel" type="button" aria-label="Cancel">×</button>
     </div>
-    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+    <div id="toast" class="toast" role="status" aria-live="polite" popover="manual"></div>
     <script type="module" src="/src/main.js"></script>
   </body>
 </html>

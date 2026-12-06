@@ -10,6 +10,7 @@ Drive is optional. Finish and test **Local-only Mode** first. This setup is long
 
 - Ebooks you explicitly upload go into a visible Drive folder named `Moushroom Books`.
 - Reading positions, preferences, and presets use a hidden app-data file named `moushroom-state.json`.
+- Annotations and attached Notes for Drive-backed books use a separate hidden app-data file named `moushroom-annotations.json`.
 - Moushroom asks only for `drive.file` and `drive.appdata`.
 - A failed sign-in or synchronization does not delete local data.
 
@@ -97,7 +98,7 @@ An OAuth client ID is public configuration, not a secret. Never put a Google **c
 5. Review and approve the requested permissions.
 6. Wait for **Google Drive synchronized**.
 
-Access tokens remain in memory. A browser restart, expired token, seven-day Testing expiry, or app update can require another click on **Connect Drive**.
+Access tokens remain in memory. A browser restart, expired token, seven-day Testing expiry, or app update can require another click on **Connect Drive**. You can also select **Disconnect** in the Library header to clear Drive authorization from that browser without deleting local or cached books.
 
 ## Upload and delete safely
 

@@ -1,7 +1,7 @@
-import { deleteBook, getBook, getPreference, listAnnotations, listBooks, listPresets, saveAnnotation, saveBook, savePreset, setPreference } from "./db.js";
+import * as defaultDb from "./db.js";
 import { mergeAnnotationStates, mergeStates } from "./state-merge.js";
 
-const CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID?.trim();
+const DEFAULT_CLIENT_ID = import.meta.env?.VITE_GOOGLE_CLIENT_ID?.trim() || "";
 const SCOPES = [
   "https://www.googleapis.com/auth/drive.file",
   "https://www.googleapis.com/auth/drive.appdata",
@@ -13,10 +13,23 @@ const DELETIONS_KEY = "drive-book-deletions";
 const API = "https://www.googleapis.com/drive/v3";
 const UPLOAD_API = "https://www.googleapis.com/upload/drive/v3";
 
-export function createDriveSync({ onStatus, onLibraryChange, onSettingsChange, onAnnotationsChange }) {
+export function createDriveSync({
+  onStatus,
+  onLibraryChange,
+  onSettingsChange,
+  onAnnotationsChange,
+  onBeforeSync,
+  onRemoteBookChange,
+  clientId = DEFAULT_CLIENT_ID,
+  storage = defaultDb,
+  fetchImpl = (...args) => globalThis.fetch(...args),
+  doc = globalThis.document,
+} = {}) {
+  const activeClientId = String(clientId || "").trim();
   let tokenClient;
   let accessToken;
   let expiresAt = 0;
+  let wasConnected = false;
   const privateFileIds = new Map();
   let folderId;
   let syncing = false;
@@ -24,45 +37,64 @@ export function createDriveSync({ onStatus, onLibraryChange, onSettingsChange, o
   let syncTimer;
 
   function status(message, connected = Boolean(accessToken)) {
-    onStatus({ message, connected, configured: Boolean(CLIENT_ID) });
+    onStatus?.({
+      message,
+      connected,
+      configured: Boolean(activeClientId),
+      wasConnected,
+    });
   }
 
   async function loadIdentityServices() {
     if (globalThis.google?.accounts?.oauth2) return;
     await new Promise((resolve, reject) => {
-      const script = document.createElement("script");
+      const script = doc.createElement("script");
       script.src = "https://accounts.google.com/gsi/client";
       script.async = true;
       script.onload = resolve;
       script.onerror = () => reject(new Error("Google Identity Services could not be loaded."));
-      document.head.append(script);
+      doc.head.append(script);
     });
   }
 
   async function initialize() {
-    if (!CLIENT_ID) {
+    if (!activeClientId) {
       status("Local-only mode · add VITE_GOOGLE_CLIENT_ID to enable Google Drive", false);
       return;
     }
     try {
       await loadIdentityServices();
-      tokenClient = google.accounts.oauth2.initTokenClient({ client_id: CLIENT_ID, scope: SCOPES, callback: () => {} });
-      status("Google Drive available · not connected", false);
-      if (await getPreference("drive-was-connected")) await authorize("").catch(() => status("Google Drive needs reconnection", false));
+      tokenClient = globalThis.google.accounts.oauth2.initTokenClient({
+        client_id: activeClientId,
+        scope: SCOPES,
+        callback: () => {},
+      });
+      wasConnected = Boolean(await storage.getPreference("drive-was-connected"));
+      status(
+        wasConnected
+          ? "Google Drive ready · select Connect Drive to sync"
+          : "Google Drive available · not connected",
+        false,
+      );
     } catch (error) {
       status(error.message, false);
     }
   }
 
   function authorize(prompt = "consent") {
-    if (!tokenClient) return Promise.reject(new Error(CLIENT_ID ? "Google sign-in is still loading." : "Google Drive is not configured."));
+    if (!tokenClient) {
+      return Promise.reject(
+        new Error(activeClientId ? "Google sign-in is still loading." : "Google Drive is not configured."),
+      );
+    }
     return new Promise((resolve, reject) => {
       tokenClient.callback = (response) => {
         if (response.error) return reject(new Error(response.error_description || response.error));
         accessToken = response.access_token;
         expiresAt = Date.now() + Number(response.expires_in || 3600) * 1000;
-        setPreference("drive-was-connected", true).catch(() => {});
-        status("Google Drive connected");
+        wasConnected = true;
+        storage.setPreference("drive-was-connected", true).catch(() => {});
+        status("Google Drive connected", true);
         sync().then(resolve, reject);
       };
       tokenClient.error_callback = () => reject(new Error("Google authorization was cancelled."));
@@ -72,14 +104,18 @@ export function createDriveSync({ onStatus, onLibraryChange, onSettingsChange, o
 
   async function connect() {
     if (accessToken && Date.now() < expiresAt - 30_000) return sync();
-    return authorize(accessToken ? "" : "consent");
+    return authorize(accessToken || wasConnected ? "" : "consent");
   }
 
   async function disconnect() {
-    if (accessToken) google.accounts.oauth2.revoke(accessToken, () => {});
+    if (accessToken) globalThis.google?.accounts?.oauth2?.revoke?.(accessToken, () => {});
     accessToken = undefined;
     expiresAt = 0;
-    await setPreference("drive-was-connected", false);
+    folderId = undefined;
+    privateFileIds.clear();
+    clearTimeout(syncTimer);
+    wasConnected = false;
+    await storage.setPreference("drive-was-connected", false);
     status("Local-only mode · Google Drive disconnected", false);
   }
 
@@ -87,20 +123,26 @@ export function createDriveSync({ onStatus, onLibraryChange, onSettingsChange, o
     if (!accessToken || Date.now() >= expiresAt) {
       accessToken = undefined;
       status("Google Drive authorization expired · reconnect to sync", false);
-      throw new Error("Google Drive authorization expired.");
+      const error = new Error("Google Drive authorization expired.");
+      error.status = 401;
+      throw error;
     }
-    const response = await fetch(url, {
+    const response = await fetchImpl(url, {
       ...options,
       headers: { ...options.headers, Authorization: `Bearer ${accessToken}` },
     });
     if (response.status === 401) {
       accessToken = undefined;
       status("Google Drive authorization expired · reconnect to sync", false);
-      throw new Error("Google Drive authorization expired.");
+      const error = new Error("Google Drive authorization expired.");
+      error.status = 401;
+      throw error;
     }
     if (!response.ok) {
       const detail = await response.json().catch(() => null);
-      throw new Error(detail?.error?.message || `Google Drive request failed (${response.status}).`);
+      const error = new Error(detail?.error?.message || `Google Drive request failed (${response.status}).`);
+      error.status = response.status;
+      throw error;
     }
     return response;
   }
@@ -152,7 +194,12 @@ export function createDriveSync({ onStatus, onLibraryChange, onSettingsChange, o
   async function ensureFolder() {
     if (folderId) return folderId;
     const q = `name='${BOOKS_FOLDER}' and mimeType='application/vnd.google-apps.folder' and trashed=false`;
-    const response = await driveFetch(queryUrl("/files", { q, spaces: "drive", fields: "files(id,name)" }));
+    const response = await driveFetch(queryUrl("/files", {
+      q,
+      spaces: "drive",
+      orderBy: "createdTime asc",
+      fields: "files(id,name)",
+    }));
     folderId = (await response.json()).files?.[0]?.id;
     if (!folderId) {
       const created = await driveFetch(`${API}/files?fields=id`, {
@@ -165,18 +212,42 @@ export function createDriveSync({ onStatus, onLibraryChange, onSettingsChange, o
     return folderId;
   }
 
-  async function readPrivateState(name) {
+  async function readPrivateState(name, mergeFn) {
     const q = `name='${name}' and 'appDataFolder' in parents and trashed=false`;
-    const response = await driveFetch(queryUrl("/files", { q, spaces: "appDataFolder", fields: "files(id)" }));
-    const fileId = (await response.json()).files?.[0]?.id;
-    if (!fileId) return {};
-    privateFileIds.set(name, fileId);
-    const contents = await driveFetch(`${API}/files/${fileId}?alt=media`);
-    try {
-      return await contents.json();
-    } catch {
-      throw new Error(`${name} is not valid JSON.`);
+    const response = await driveFetch(queryUrl("/files", {
+      q,
+      spaces: "appDataFolder",
+      orderBy: "modifiedTime desc",
+      fields: "files(id,modifiedTime)",
+    }));
+    const files = (await response.json()).files || [];
+    if (!files.length) return {};
+
+    const parsedStates = await Promise.all(files.map(async (file) => {
+      const contents = await driveFetch(`${API}/files/${encodeURIComponent(file.id)}?alt=media`);
+      try {
+        return await contents.json();
+      } catch {
+        throw new Error(`${name} is not valid JSON.`);
+      }
+    }));
+
+    privateFileIds.set(name, files[0].id);
+
+    let merged = parsedStates[0] || {};
+    for (let index = 1; index < parsedStates.length; index += 1) {
+      merged = mergeFn(merged, parsedStates[index] || {});
     }
+
+    if (files.length > 1) {
+      await Promise.all(
+        files.slice(1).map((duplicate) =>
+          driveFetch(`${API}/files/${encodeURIComponent(duplicate.id)}`, { method: "DELETE" }).catch(() => {}),
+        ),
+      );
+    }
+
+    return merged;
   }
 
   async function writePrivateState(name, state) {
@@ -186,7 +257,7 @@ export function createDriveSync({ onStatus, onLibraryChange, onSettingsChange, o
       privateFileIds.set(name, (await createMultipart({ name, parents: ["appDataFolder"] }, blob, "id")).id);
       return;
     }
-    await driveFetch(`${UPLOAD_API}/files/${fileId}?uploadType=media`, {
+    await driveFetch(`${UPLOAD_API}/files/${encodeURIComponent(fileId)}?uploadType=media`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: blob,
@@ -195,10 +266,10 @@ export function createDriveSync({ onStatus, onLibraryChange, onSettingsChange, o
 
   async function localState() {
     const [books, settings, presets, deletedBooks] = await Promise.all([
-      listBooks(),
-      getPreference("reader-settings"),
-      listPresets(),
-      getPreference(DELETIONS_KEY),
+      storage.listBooks(),
+      storage.getPreference("reader-settings"),
+      storage.listPresets(),
+      storage.getPreference(DELETIONS_KEY),
     ]);
     const positions = {};
     for (const book of books) {
@@ -215,27 +286,52 @@ export function createDriveSync({ onStatus, onLibraryChange, onSettingsChange, o
     };
   }
 
+  async function tombstoneBookAnnotations(book, updatedAt = new Date().toISOString()) {
+    const annotations = await storage.listAnnotations(book.id);
+    await Promise.all(annotations.map((annotation) => storage.saveAnnotation({
+      ...annotation,
+      bookDriveFileId: book.driveFileId,
+      deleted: true,
+      updatedAt,
+    })));
+  }
+
   async function applyMergedState(state) {
     if (state.settings) {
-      await setPreference("reader-settings", state.settings);
-      onSettingsChange(state.settings);
+      await storage.setPreference("reader-settings", state.settings);
+      onSettingsChange?.(state.settings);
     }
-    await Promise.all(Object.values(state.presets || {}).map(savePreset));
-    await setPreference(DELETIONS_KEY, state.deletedBooks || {});
-    const books = await listBooks();
+    await Promise.all(Object.values(state.presets || {}).map((preset) => storage.savePreset(preset)));
+    await storage.setPreference(DELETIONS_KEY, state.deletedBooks || {});
+
+    const books = await storage.listBooks();
+    const deletedBookIds = [];
+    const updatedBooks = [];
+
     await Promise.all(books.map(async (book) => {
       if (book.driveFileId && state.deletedBooks?.[book.driveFileId]) {
         await tombstoneBookAnnotations(book);
-        return deleteBook(book.id);
+        await storage.deleteBook(book.id);
+        deletedBookIds.push(book.id);
+        return;
       }
       const position = state.positions?.[book.driveFileId];
-      if (!position || String(position.updatedAt) <= String(book.positionUpdatedAt || "")) return undefined;
-      return saveBook({ ...book, position: position.position, progress: position.progress, positionUpdatedAt: position.updatedAt });
+      if (!position || String(position.updatedAt) <= String(book.positionUpdatedAt || "")) return;
+      const updated = {
+        ...book,
+        position: position.position,
+        progress: position.progress,
+        positionUpdatedAt: position.updatedAt,
+      };
+      await storage.saveBook(updated);
+      updatedBooks.push(updated);
     }));
+
+    return { updatedBooks, deletedBookIds };
   }
 
   async function localAnnotationState() {
-    const [books, annotations] = await Promise.all([listBooks(), listAnnotations()]);
+    const [books, annotations] = await Promise.all([storage.listBooks(), storage.listAnnotations()]);
     const booksById = new Map(books.map((book) => [book.id, book]));
     const entries = {};
     for (const annotation of annotations) {
@@ -249,23 +345,13 @@ export function createDriveSync({ onStatus, onLibraryChange, onSettingsChange, o
   }
 
   async function applyMergedAnnotations(state) {
-    const books = await listBooks();
+    const books = await storage.listBooks();
     const booksByDriveId = new Map(books.filter((book) => book.driveFileId).map((book) => [book.driveFileId, book]));
     await Promise.all(Object.values(state.annotations || {}).map((annotation) => {
       const book = booksByDriveId.get(annotation.bookDriveFileId);
-      return book ? saveAnnotation({ ...annotation, bookId: book.id }) : undefined;
+      return book ? storage.saveAnnotation({ ...annotation, bookId: book.id }) : undefined;
     }));
     await onAnnotationsChange?.();
-  }
-
-  async function tombstoneBookAnnotations(book, updatedAt = new Date().toISOString()) {
-    const annotations = await listAnnotations(book.id);
-    await Promise.all(annotations.map((annotation) => saveAnnotation({
-      ...annotation,
-      bookDriveFileId: book.driveFileId,
-      deleted: true,
-      updatedAt,
-    })));
   }
 
   function formatFromName(name) {
@@ -276,27 +362,39 @@ export function createDriveSync({ onStatus, onLibraryChange, onSettingsChange, o
   async function refreshDriveLibrary() {
     const parent = await ensureFolder();
     const q = `'${parent}' in parents and trashed=false`;
-    const response = await driveFetch(queryUrl("/files", {
-      q,
-      spaces: "drive",
-      pageSize: "1000",
-      fields: "files(id,name,mimeType,modifiedTime,size)",
-    }));
-    const files = (await response.json()).files || [];
-    const [books, deletedBooks] = await Promise.all([listBooks(), getPreference(DELETIONS_KEY)]);
-    for (const file of files) {
+    const allFiles = [];
+    let pageToken;
+    do {
+      const params = {
+        q,
+        spaces: "drive",
+        pageSize: "1000",
+        fields: "nextPageToken,files(id,name,mimeType,modifiedTime,size)",
+      };
+      if (pageToken) params.pageToken = pageToken;
+      const response = await driveFetch(queryUrl("/files", params));
+      const payload = await response.json();
+      allFiles.push(...(payload.files || []));
+      pageToken = payload.nextPageToken;
+    } while (pageToken);
+
+    const seenDriveIds = new Set(allFiles.map((file) => file.id));
+    const [books, deletedBooks] = await Promise.all([storage.listBooks(), storage.getPreference(DELETIONS_KEY)]);
+
+    for (const file of allFiles) {
       const format = formatFromName(file.name);
       if (!format || deletedBooks?.[file.id]) continue;
       const existing = books.find((book) => book.driveFileId === file.id);
       if (existing) continue;
-      await saveBook({
+      await storage.saveBook({
         id: `drive-${file.id}`,
         driveFileId: file.id,
         title: file.name.replace(/\.[^.]+$/, ""),
         fileName: file.name,
         format,
         mimeType: file.mimeType,
-        file: null,
+        fileSize: Number(file.size) || 0,
+        hasLocalFile: false,
         source: "drive",
         progress: 0,
         position: null,
@@ -304,6 +402,26 @@ export function createDriveSync({ onStatus, onLibraryChange, onSettingsChange, o
         lastOpened: null,
       });
     }
+
+    const externallyRemovedBookIds = [];
+    for (const book of books) {
+      if (!book.driveFileId || seenDriveIds.has(book.driveFileId)) continue;
+      const hasLocal = Boolean(book.hasLocalFile || (await storage.getBookFile(book.id)));
+      if (hasLocal) {
+        await storage.saveBook({
+          ...book,
+          driveFileId: null,
+          source: "local",
+          hasLocalFile: true,
+        });
+      } else {
+        await tombstoneBookAnnotations(book);
+        await storage.deleteBook(book.id);
+        externallyRemovedBookIds.push(book.id);
+      }
+    }
+
+    return externallyRemovedBookIds;
   }
 
   async function sync() {
@@ -315,16 +433,24 @@ export function createDriveSync({ onStatus, onLibraryChange, onSettingsChange, o
     syncing = true;
     status("Synchronizing with Google Drive…");
     try {
+      await onBeforeSync?.();
       await ensureFolder();
-      await refreshDriveLibrary();
-      const merged = mergeStates(await localState(), await readPrivateState(STATE_FILE));
-      await applyMergedState(merged);
+      const externallyRemovedBookIds = await refreshDriveLibrary();
+      const merged = mergeStates(await localState(), await readPrivateState(STATE_FILE, mergeStates));
+      const { updatedBooks, deletedBookIds } = await applyMergedState(merged);
       await writePrivateState(STATE_FILE, merged);
-      const mergedAnnotations = mergeAnnotationStates(await localAnnotationState(), await readPrivateState(ANNOTATIONS_FILE));
+      const mergedAnnotations = mergeAnnotationStates(
+        await localAnnotationState(),
+        await readPrivateState(ANNOTATIONS_FILE, mergeAnnotationStates),
+      );
       await applyMergedAnnotations(mergedAnnotations);
       await writePrivateState(ANNOTATIONS_FILE, mergedAnnotations);
+      const allDeletedIds = [...new Set([...externallyRemovedBookIds, ...deletedBookIds])];
+      if (updatedBooks.length || allDeletedIds.length) {
+        await onRemoteBookChange?.({ updatedBooks, deletedBookIds: allDeletedIds });
+      }
       status(`Google Drive synchronized · ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`);
-      await onLibraryChange();
+      await onLibraryChange?.();
     } catch (error) {
       status(`Sync paused · ${error.message}`, Boolean(accessToken));
       throw error;
@@ -344,52 +470,70 @@ export function createDriveSync({ onStatus, onLibraryChange, onSettingsChange, o
   }
 
   async function uploadBook(id) {
-    const book = await getBook(id);
-    if (!book?.file) throw new Error("The local book file is missing.");
+    const [book, file] = await Promise.all([storage.getBook(id), storage.getBookFile(id)]);
+    if (!book || !file) throw new Error("The local book file is missing.");
     const parent = await ensureFolder();
     status(`Uploading “${book.title}”…`);
-    const uploaded = await uploadFile({ name: book.fileName, parents: [parent] }, book.file);
-    await saveBook({ ...book, driveFileId: uploaded.id, source: "drive", cloudUpdatedAt: uploaded.modifiedTime });
+    const uploaded = await uploadFile({ name: book.fileName, parents: [parent] }, file);
+    await storage.saveBook({
+      ...book,
+      driveFileId: uploaded.id,
+      source: "drive",
+      cloudUpdatedAt: uploaded.modifiedTime,
+      hasLocalFile: true,
+    });
     await sync();
     return uploaded;
   }
 
   async function downloadBook(id) {
-    const book = await getBook(id);
+    const book = await storage.getBook(id);
     if (!book?.driveFileId) throw new Error("This book is not available in Google Drive.");
     status(`Downloading “${book.title}”…`);
-    const response = await driveFetch(`${API}/files/${book.driveFileId}?alt=media`);
+    const response = await driveFetch(`${API}/files/${encodeURIComponent(book.driveFileId)}?alt=media`);
     const file = await response.blob();
-    const cached = { ...book, file, mimeType: file.type || book.mimeType, source: "drive" };
-    await saveBook(cached);
+    await storage.saveBookFile(id, file);
+    const cached = {
+      ...book,
+      mimeType: file.type || book.mimeType,
+      fileSize: file.size || book.fileSize || 0,
+      hasLocalFile: true,
+      source: "drive",
+    };
+    await storage.saveBook(cached);
     status("Google Drive connected");
-    await onLibraryChange();
-    return cached;
+    await onLibraryChange?.();
+    return { book: cached, file };
   }
 
   async function trashBook(id) {
-    const book = await getBook(id);
+    const book = await storage.getBook(id);
     if (!book?.driveFileId) throw new Error("This book is not stored in Google Drive.");
     status(`Moving “${book.title}” to Google Drive Trash…`);
-    await driveFetch(`${API}/files/${encodeURIComponent(book.driveFileId)}?fields=id%2Ctrashed`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ trashed: true }),
-    });
-    const deletedBooks = (await getPreference(DELETIONS_KEY)) || {};
+    try {
+      await driveFetch(`${API}/files/${encodeURIComponent(book.driveFileId)}?fields=id%2Ctrashed`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ trashed: true }),
+      });
+    } catch (error) {
+      if (error?.status !== 404) throw error;
+    }
+    const deletedBooks = (await storage.getPreference(DELETIONS_KEY)) || {};
     const deletedAt = new Date().toISOString();
-    await setPreference(DELETIONS_KEY, {
+    await storage.setPreference(DELETIONS_KEY, {
       ...deletedBooks,
       [book.driveFileId]: { updatedAt: deletedAt },
     });
     await tombstoneBookAnnotations(book, deletedAt);
-    await deleteBook(book.id);
-    await onLibraryChange();
+    await storage.deleteBook(book.id);
+    await onRemoteBookChange?.({ updatedBooks: [], deletedBookIds: [book.id] });
+    await onLibraryChange?.();
     await sync();
   }
 
-  document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible" && accessToken) sync().catch(() => {});
+  doc?.addEventListener?.("visibilitychange", () => {
+    if (doc.visibilityState === "visible" && accessToken) sync().catch(() => {});
   });
 
   return {
@@ -402,6 +546,7 @@ export function createDriveSync({ onStatus, onLibraryChange, onSettingsChange, o
     downloadBook,
     trashBook,
     get connected() { return Boolean(accessToken); },
-    get configured() { return Boolean(CLIENT_ID); },
+    get configured() { return Boolean(activeClientId); },
+    get wasConnected() { return wasConnected; },
   };
 }

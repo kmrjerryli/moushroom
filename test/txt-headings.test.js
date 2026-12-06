@@ -37,3 +37,43 @@ test("TXT location carries the current volume into its chapters", () => {
   assert.equal(location.chapter.title, "第二章 远行");
   assert.equal(location.sectionIndex, 2);
 });
+
+test("single-newline Chinese TXT chapters and indented paragraphs split with exact offsets", () => {
+  const source = [
+    "第一卷 启程",
+    "第一章 初遇",
+    "　　第一段。",
+    "　　第二段。",
+    "第二章 重逢",
+    "　　第三段。",
+  ].join("\n");
+  const { text, sections } = parseTxtSections(source);
+  assert.deepEqual(sections.map(({ kind, title }) => ({ kind, title })), [
+    { kind: "volume", title: "第一卷 启程" },
+    { kind: "chapter", title: "第一章 初遇" },
+    { kind: "chapter", title: "第二章 重逢" },
+  ]);
+  assert.equal(sections[1].blocks.length, 2);
+  assert.equal(sections[1].blocks[0].text, "　　第一段。");
+  assert.equal(sections[1].blocks[1].text, "　　第二段。");
+  for (const section of sections) {
+    for (const block of section.blocks) {
+      assert.equal(text.slice(block.startOffset, block.startOffset + block.text.length), block.text);
+    }
+  }
+});
+
+test("numbered English Part/Chapter headings work while bare Preface stays Beginning", () => {
+  assert.equal(classifyTxtHeading("Part I: Dawn"), "volume");
+  assert.equal(classifyTxtHeading("Volume 2 - Returning"), "volume");
+  assert.equal(classifyTxtHeading("Chapter 12: The Lantern"), "chapter");
+  assert.equal(classifyTxtHeading("Chapter IV"), "chapter");
+  assert.equal(classifyTxtHeading("Preface"), null);
+
+  const { sections } = parseTxtSections("Preface\nIntro line.\nPart 1: Begin\nChapter 1: Hello\nWorld.");
+  assert.deepEqual(sections.map(({ kind, title }) => ({ kind, title })), [
+    { kind: null, title: "Beginning" },
+    { kind: "volume", title: "Part 1: Begin" },
+    { kind: "chapter", title: "Chapter 1: Hello" },
+  ]);
+});

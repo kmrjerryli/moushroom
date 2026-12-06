@@ -10,6 +10,7 @@ Drive 完全可选。请先完成并测试**仅本地模式**。这个设置过�
 
 - 只有你主动上传的电子书才会进入可见文件夹 `Moushroom Books`。
 - 阅读位置、偏好和预设保存在隐藏的应用数据文件 `moushroom-state.json` 中。
+- Drive 书籍的高亮、下划线和附带笔记保存在单独的隐藏应用数据文件 `moushroom-annotations.json` 中。
 - Moushroom 只申请 `drive.file` 和 `drive.appdata`。
 - 登录或同步失败不会删除本地数据。
 
@@ -97,7 +98,7 @@ OAuth Client ID 是公开配置，不是秘密。绝对不要把 Google **client
 5. 检查并批准请求的权限。
 6. 等待状态变成 **Google Drive synchronized**。
 
-访问令牌只保存在内存中。浏览器重启、令牌过期、Testing 七天到期或应用更新后，都可能需要再次点击 **Connect Drive**。
+访问令牌只保存在内存中。浏览器重启、令牌过期、Testing 七天到期或应用更新后，都可能需要再次点击 **Connect Drive**。你也可以在书库顶部点击 **Disconnect**，随时清除当前浏览器的 Drive 授权而不删除本地或已缓存的书籍。
 
 ## 安全上传与删除
 

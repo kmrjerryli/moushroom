@@ -1,44 +1,63 @@
-const CACHE = "moushroom-shell-v4";
+const BUILD_CACHE = "__MOUSHROOM_CACHE__";
+const CACHE = BUILD_CACHE.startsWith("__") ? "moushroom-shell-dev" : BUILD_CACHE;
 const ROOT = self.registration.scope;
 const scoped = (path) => new URL(path, ROOT).href;
-const SHELL = [
+
+const PRECACHE_PATHS = /* __MOUSHROOM_PRECACHE__ */ [
   "manifest.webmanifest?v=4",
   "icons/icon.svg",
   "icons/icon-192.png?v=4",
   "icons/icon-512.png?v=4",
   "icons/maskable-512.png?v=4",
-  "pdfjs/standard_fonts/FoxitDingbats.pfb",
-  "pdfjs/standard_fonts/FoxitFixed.pfb",
-  "pdfjs/standard_fonts/FoxitFixedBold.pfb",
-  "pdfjs/standard_fonts/FoxitFixedBoldItalic.pfb",
-  "pdfjs/standard_fonts/FoxitFixedItalic.pfb",
-  "pdfjs/standard_fonts/FoxitSerif.pfb",
-  "pdfjs/standard_fonts/FoxitSerifBold.pfb",
-  "pdfjs/standard_fonts/FoxitSerifBoldItalic.pfb",
-  "pdfjs/standard_fonts/FoxitSerifItalic.pfb",
-  "pdfjs/standard_fonts/FoxitSymbol.pfb",
-  "pdfjs/standard_fonts/LiberationSans-Bold.ttf",
-  "pdfjs/standard_fonts/LiberationSans-BoldItalic.ttf",
-  "pdfjs/standard_fonts/LiberationSans-Italic.ttf",
-  "pdfjs/standard_fonts/LiberationSans-Regular.ttf",
-].map(scoped);
+];
+const CMAP_PATHS = /* __MOUSHROOM_CMAPS__ */ [];
+
+async function warmCache(urls) {
+  if (!urls.length) return;
+  try {
+    const cache = await caches.open(CACHE);
+    for (let index = 0; index < urls.length; index += 8) {
+      const batch = urls.slice(index, index + 8);
+      await Promise.all(batch.map(async (url) => {
+        try {
+          if (await cache.match(url)) return;
+          const response = await fetch(url);
+          if (response.ok) await cache.put(url, response);
+        } catch {
+          // Best-effort warm cache for optional CJK PDF CMaps.
+        }
+      }));
+    }
+  } catch {
+    // Ignore cache storage errors during background warm-up.
+  }
+}
 
 self.addEventListener("install", (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE);
-    const response = await fetch(ROOT, { cache: "reload" });
-    await cache.put(ROOT, response.clone());
-    const html = await response.text();
-    const buildAssets = [...html.matchAll(/(?:src|href)="([^"]+)"/g)]
-      .map((match) => scoped(match[1]))
-      .filter((url) => new URL(url).origin === self.location.origin);
-    await cache.addAll([...new Set([...SHELL, ...buildAssets])]);
+    try {
+      const response = await fetch(ROOT, { cache: "reload" });
+      if (response.ok) await cache.put(ROOT, response.clone());
+    } catch {
+      // Allow install fallback if offline during reload; precache paths below populate shell.
+    }
+    await cache.addAll([...new Set(PRECACHE_PATHS.map(scoped))]);
     await self.skipWaiting();
   })());
 });
 
 self.addEventListener("activate", (event) => {
-  event.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((key) => key.startsWith("moushroom-") && key !== CACHE).map((key) => caches.delete(key)))).then(() => self.clients.claim()));
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    await Promise.all(
+      keys
+        .filter((key) => key.startsWith("moushroom-") && key !== CACHE)
+        .map((key) => caches.delete(key)),
+    );
+    await self.clients.claim();
+    warmCache(CMAP_PATHS.map(scoped));
+  })());
 });
 
 self.addEventListener("fetch", (event) => {
@@ -47,16 +66,32 @@ self.addEventListener("fetch", (event) => {
   if (request.method !== "GET" || url.origin !== self.location.origin) return;
 
   if (request.mode === "navigate") {
-    event.respondWith(fetch(request).then((response) => {
-      const copy = response.clone();
-      caches.open(CACHE).then((cache) => cache.put(request, copy));
-      return response;
-    }).catch(async () => (await caches.match(request)) || caches.match(ROOT)));
+    event.respondWith((async () => {
+      try {
+        const response = await fetch(request);
+        const contentType = response.headers.get("content-type") || "";
+        if (response.ok && contentType.includes("text/html")) {
+          const cache = await caches.open(CACHE);
+          await cache.put(request, response.clone());
+          return response;
+        }
+        if (response.ok) return response;
+        return (await caches.match(request)) || (await caches.match(ROOT)) || response;
+      } catch {
+        return (await caches.match(request)) || (await caches.match(ROOT));
+      }
+    })());
     return;
   }
 
-  event.respondWith(caches.match(request).then((cached) => cached || fetch(request).then((response) => {
-    if (response.ok) caches.open(CACHE).then((cache) => cache.put(request, response.clone()));
+  event.respondWith((async () => {
+    const cached = await caches.match(request);
+    if (cached) return cached;
+    const response = await fetch(request);
+    if (response.ok) {
+      const cache = await caches.open(CACHE);
+      cache.put(request, response.clone()).catch(() => {});
+    }
     return response;
-  })));
+  })());
 });
