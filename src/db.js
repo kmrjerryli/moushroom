@@ -1,7 +1,14 @@
+import { isDatabaseVersionError } from "./recovery.js";
+
 const DB_NAME = "Moushroom";
 const DB_VERSION = 3;
 
 let connection;
+let versionErrorHandler;
+
+export function setVersionErrorHandler(handler) {
+  versionErrorHandler = handler;
+}
 
 function openDatabase() {
   if (connection) return connection;
@@ -9,6 +16,9 @@ function openDatabase() {
     const request = indexedDB.open(DB_NAME, DB_VERSION);
     request.onerror = () => {
       connection = undefined;
+      if (isDatabaseVersionError(request.error) && versionErrorHandler) {
+        versionErrorHandler(request.error);
+      }
       reject(request.error);
     };
     request.onupgradeneeded = (event) => {

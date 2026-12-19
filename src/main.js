@@ -13,11 +13,13 @@ import {
   saveBook,
   savePreset,
   setPreference,
+  setVersionErrorHandler,
 } from "./db.js";
 import { bindBackdropClose, closeModal, confirmDialog, openModal, promptDialog, showToast } from "./dialogs.js";
 import { createDriveSync } from "./drive.js";
 import { createEpubReader } from "./epub-reader.js";
 import { createPdfReader } from "./pdf-reader.js";
+import { isDatabaseVersionError, recoverFromVersionError, registerServiceWorker } from "./recovery.js";
 import { createTxtReader } from "./txt-reader.js";
 
 const FONT_MIGRATIONS = {
@@ -1009,6 +1011,21 @@ window.addEventListener("resize", () => {
   if (pdfReader.isActive && currentBook?.format === "pdf") pdfReader.handleResize(settings);
 });
 
+let versionRecoveryStarted = false;
+function handleDatabaseVersionError() {
+  if (versionRecoveryStarted) return;
+  versionRecoveryStarted = true;
+  recoverFromVersionError().then((reloading) => {
+    if (!reloading) {
+      showToast("A newer version of Moushroom is needed to open your library. Connect to the internet and reload.");
+    }
+  });
+}
+
+setVersionErrorHandler(() => {
+  handleDatabaseVersionError();
+});
+
 async function start() {
   const [storedSettings, welcomeSeen] = await Promise.all([getPreference("reader-settings"), getPreference("welcome-seen-v1")]);
   settings = migrateSettings(storedSettings);
@@ -1023,6 +1040,17 @@ async function start() {
 }
 
 if (import.meta.env.PROD && "serviceWorker" in navigator) {
-  window.addEventListener("load", () => navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`).catch(() => {}), { once: true });
+  registerServiceWorker({
+    serviceWorker: navigator.serviceWorker,
+    baseUrl: import.meta.env.BASE_URL,
+    reload: () => window.location.reload(),
+    windowTarget: window,
+  });
 }
-start().catch((error) => showToast(`Moushroom could not start: ${error.message}`));
+start().catch((error) => {
+  if (isDatabaseVersionError(error)) {
+    handleDatabaseVersionError();
+    return;
+  }
+  showToast(`Moushroom could not start: ${error.message}`);
+});
