@@ -1045,6 +1045,7 @@ if (import.meta.env.PROD && "serviceWorker" in navigator) {
     baseUrl: import.meta.env.BASE_URL,
     reload: () => window.location.reload(),
     windowTarget: window,
+    documentTarget: document,
   });
 }
 start().catch((error) => {

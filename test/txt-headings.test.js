@@ -1,6 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { classifyTxtHeading, findTxtHeadingContext, parseTxtSections, splitTxtBlock } from "../src/txt-headings.js";
+import {
+  MAX_SECTION_BLOCKS,
+  MAX_SECTION_CHARS,
+  classifyTxtHeading,
+  findTxtHeadingContext,
+  parseTxtSections,
+  splitTxtBlock,
+} from "../src/txt-headings.js";
 
 test("TXT headings recognize volumes and chapters without mistaking prose for contents", () => {
   assert.equal(classifyTxtHeading("第二部 未完成"), "volume");
@@ -76,4 +83,32 @@ test("numbered English Part/Chapter headings work while bare Preface stays Begin
     { kind: "volume", title: "Part 1: Begin" },
     { kind: "chapter", title: "Chapter 1: Hello" },
   ]);
+});
+
+test("oversized heading-less TXT sections split into continuation sections with exact offsets and context", () => {
+  const blockCount = MAX_SECTION_BLOCKS + 10;
+  const paragraphs = Array.from({ length: blockCount }, (_, i) => `Paragraph ${i}: ${"x".repeat(120)}`);
+  const source = ["第一卷 测试", "第一章 长章", ...paragraphs].join("\n\n");
+  const { text, sections } = parseTxtSections(source);
+
+  assert.ok(sections.length >= 3, "expected at least one continuation section");
+  assert.equal(sections[0].kind, "volume");
+  assert.equal(sections[1].kind, "chapter");
+
+  const continuation = sections[2];
+  assert.equal(continuation.kind, null);
+  assert.equal(continuation.title, "");
+  assert.ok(sections[1].blocks.length <= MAX_SECTION_BLOCKS);
+  assert.ok(sections[1].endOffset - sections[1].startOffset <= MAX_SECTION_CHARS + 150);
+
+  for (const section of sections) {
+    for (const block of section.blocks) {
+      assert.equal(text.slice(block.startOffset, block.startOffset + block.text.length), block.text);
+    }
+  }
+
+  const context = findTxtHeadingContext(sections, continuation.startOffset + 1);
+  assert.equal(context.volume.title, "第一卷 测试");
+  assert.equal(context.chapter.title, "第一章 长章");
+  assert.equal(context.sectionIndex, 2);
 });

@@ -24,6 +24,9 @@ export function splitTxtBlock(text) {
     : { kind: null, title: "", body: text };
 }
 
+export const MAX_SECTION_CHARS = 30_000;
+export const MAX_SECTION_BLOCKS = 300;
+
 export function parseTxtSections(source) {
   const text = source.replace(/\r\n?/g, "\n");
   const sections = [];
@@ -40,7 +43,20 @@ export function parseTxtSections(source) {
         blocks: [],
       });
     }
-    const section = sections.at(-1);
+    let section = sections.at(-1);
+    if (
+      section.blocks.length >= MAX_SECTION_BLOCKS
+      || (section.blocks.length > 0 && pending.endOffset - section.startOffset >= MAX_SECTION_CHARS)
+    ) {
+      section = {
+        kind: null,
+        title: "",
+        startOffset: pending.startOffset,
+        endOffset: pending.endOffset,
+        blocks: [],
+      };
+      sections.push(section);
+    }
     section.blocks.push({
       text: text.slice(pending.startOffset, pending.endOffset),
       startOffset: pending.startOffset,

@@ -68,7 +68,7 @@ self.addEventListener("fetch", (event) => {
   if (request.mode === "navigate") {
     event.respondWith((async () => {
       try {
-        const response = await fetch(request);
+        const response = await fetch(request, { cache: "no-cache" });
         const contentType = response.headers.get("content-type") || "";
         if (response.ok && contentType.includes("text/html")) {
           const cache = await caches.open(CACHE);

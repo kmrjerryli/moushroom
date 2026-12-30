@@ -182,3 +182,35 @@ test("registerServiceWorker reloads once on controllerchange when already contro
   winEvents.dispatch("load");
   assert.deepEqual(registerCalls, [{ url: "/moushroom/sw.js", options: { updateViaCache: "none" } }]);
 });
+
+test("registerServiceWorker checks for updates when tab becomes visible", async () => {
+  const swEvents = createEventTarget();
+  const winEvents = createEventTarget();
+  const docEvents = createEventTarget();
+  docEvents.visibilityState = "hidden";
+  let updateCalls = 0;
+
+  registerServiceWorker({
+    serviceWorker: {
+      controller: null,
+      addEventListener: swEvents.addEventListener,
+      register: async () => ({
+        update: async () => { updateCalls += 1; },
+      }),
+    },
+    baseUrl: "./",
+    reload: () => {},
+    windowTarget: winEvents,
+    documentTarget: docEvents,
+  });
+
+  winEvents.dispatch("load");
+  await Promise.resolve();
+
+  docEvents.dispatch("visibilitychange");
+  assert.equal(updateCalls, 0);
+
+  docEvents.visibilityState = "visible";
+  docEvents.dispatch("visibilitychange");
+  assert.equal(updateCalls, 1);
+});

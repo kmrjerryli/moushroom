@@ -64,11 +64,13 @@ export function registerServiceWorker({
   baseUrl,
   reload,
   windowTarget,
+  documentTarget,
 } = {}) {
   if (!serviceWorker) return;
 
   const hadController = Boolean(serviceWorker.controller);
   let refreshing = false;
+  let registration;
 
   serviceWorker.addEventListener?.("controllerchange", () => {
     if (hadController && !refreshing) {
@@ -77,8 +79,19 @@ export function registerServiceWorker({
     }
   });
 
+  if (documentTarget?.addEventListener) {
+    documentTarget.addEventListener("visibilitychange", () => {
+      if (documentTarget.visibilityState === "visible") {
+        registration?.update?.().catch(() => {});
+      }
+    });
+  }
+
   const register = () => {
-    serviceWorker.register(`${baseUrl}sw.js`, { updateViaCache: "none" }).catch(() => {});
+    serviceWorker
+      .register(`${baseUrl}sw.js`, { updateViaCache: "none" })
+      .then((reg) => { registration = reg; })
+      .catch(() => {});
   };
 
   if (windowTarget?.addEventListener) {
